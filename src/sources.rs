@@ -1406,7 +1406,13 @@ mod tests {
         assert!(resolve(&music, "").is_none());
         assert!(resolve(&music, "..\\Music").is_none());
         assert!(resolve(&music, "C:\\Music").is_none());
-        assert_eq!(resolve(&music, "table\\").unwrap(), music.join("Table"));
+        // Windows may hand back the name as written (its file system
+        // ignores case), elsewhere the name on disk.
+        let found = resolve(&music, "table\\").unwrap();
+        assert!(found.is_dir());
+        assert!(found
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&music.join("Table").to_string_lossy()));
     }
 
     #[test]
