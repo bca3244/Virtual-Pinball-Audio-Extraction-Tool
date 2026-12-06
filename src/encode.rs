@@ -8,7 +8,11 @@
 use crate::wav;
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// A clip is at most a couple of minutes: an encode this slow has hung.
+const ENCODE_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Format {
@@ -42,6 +46,7 @@ pub fn find_ffmpeg(explicit: Option<&Path>, popper: Option<&Path>) -> Option<Pat
         .flat_map(|d| [d.join("Recordings").join(exe), d.join(exe)]);
     let on_path = std::env::var_os("PATH").into_iter().flat_map(|p| {
         std::env::split_paths(&p)
+            .filter(|d| d.is_absolute())
             .map(|d| d.join(exe))
             .collect::<Vec<_>>()
     });
@@ -57,26 +62,28 @@ pub fn encode(
     ffmpeg: Option<&Path>,
 ) -> Result<PathBuf> {
     let target = out_stem.with_extension(format.ext());
+    // Everything is written under a `.part.<ext>` name and renamed once
+    // complete: a process killed mid-encode can never leave a partial file
+    // under the final name, where it would later pass for a clip.
+    let part = part_name(out_stem, format.ext());
+    let _ = std::fs::remove_file(&part);
     if format == Format::Wav {
-        std::fs::copy(wav_in, &target)?;
-        return Ok(target);
+        return copy_into_place(wav_in, &part, &target);
     }
-    // A failed encoder can leave a partial file: always removed, so it can
-    // never pass for a clip.
     if let Some(ff) = ffmpeg {
-        match with_ffmpeg(ff, wav_in, &target, format) {
-            Ok(()) => return Ok(target),
+        match with_ffmpeg(ff, wav_in, &part, format) {
+            Ok(()) => return finish(&part, &target),
             Err(e) => {
-                let _ = std::fs::remove_file(&target);
+                let _ = std::fs::remove_file(&part);
                 log::warn!("ffmpeg couldn't encode {}: {e:#}", target.display())
             }
         }
     }
     if format == Format::Mp3 {
-        match media_foundation_mp3(wav_in, &target) {
-            Ok(()) => return Ok(target),
+        match media_foundation_mp3(wav_in, &part) {
+            Ok(()) => return finish(&part, &target),
             Err(e) => {
-                let _ = std::fs::remove_file(&target);
+                let _ = std::fs::remove_file(&part);
                 log::warn!(
                     "Media Foundation couldn't encode {}: {e:#}",
                     target.display()
@@ -90,8 +97,33 @@ pub fn encode(
         format.ext(),
         fallback.display()
     );
-    std::fs::copy(wav_in, &fallback)?;
-    Ok(fallback)
+    copy_into_place(wav_in, &part_name(out_stem, "wav"), &fallback)
+}
+
+/// `<stem>.part.<ext>`: the extension stays last so encoders still pick the
+/// container from it, and the cache's prune (`<rom>.` prefix) removes it.
+fn part_name(out_stem: &Path, ext: &str) -> PathBuf {
+    let mut name = out_stem.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".part.{ext}"));
+    out_stem.with_file_name(name)
+}
+
+fn copy_into_place(from: &Path, part: &Path, target: &Path) -> Result<PathBuf> {
+    let _ = std::fs::remove_file(part);
+    if let Err(e) = std::fs::copy(from, part) {
+        let _ = std::fs::remove_file(part);
+        return Err(e).with_context(|| format!("writing {}", part.display()));
+    }
+    finish(part, target)
+}
+
+fn finish(part: &Path, target: &Path) -> Result<PathBuf> {
+    let _ = std::fs::remove_file(target);
+    if let Err(e) = std::fs::rename(part, target) {
+        let _ = std::fs::remove_file(part);
+        return Err(e).with_context(|| format!("renaming to {}", target.display()));
+    }
+    Ok(target.to_path_buf())
 }
 
 fn with_ffmpeg(ff: &Path, wav_in: &Path, out: &Path, format: Format) -> Result<()> {
@@ -110,11 +142,37 @@ fn with_ffmpeg(ff: &Path, wav_in: &Path, out: &Path, format: Format) -> Result<(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let o = cmd
-        .output()
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
         .with_context(|| format!("running {}", ff.display()))?;
-    if !o.status.success() {
-        bail!("{}", String::from_utf8_lossy(&o.stderr).trim());
+    crate::record::kill_with_us(&child);
+    // stderr is drained on a thread so a chatty ffmpeg can't block on it.
+    let mut err_pipe = child.stderr.take();
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(p) = err_pipe.as_mut() {
+            let _ = std::io::Read::read_to_string(p, &mut s);
+        }
+        s
+    });
+    let started = Instant::now();
+    let status = loop {
+        if let Some(st) = child.try_wait()? {
+            break st;
+        }
+        if started.elapsed() > ENCODE_TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("ffmpeg took over {} s", ENCODE_TIMEOUT.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let stderr = reader.join().unwrap_or_default();
+    if !status.success() {
+        bail!("{}", stderr.trim());
     }
     check_written(out)
 }
@@ -148,6 +206,9 @@ fn media_foundation_mp3(wav_in: &Path, out: &Path) -> Result<()> {
         bail!("{} Hz isn't a rate the MP3 encoder takes", pcm.rate);
     }
     let channels = pcm.channels as u32;
+    if !(1..=2).contains(&channels) {
+        bail!("the MP3 encoder takes mono or stereo, not {channels} channels");
+    }
     let block = channels * 2;
     let _ = std::fs::remove_file(out);
 
@@ -280,6 +341,12 @@ mod tests {
         let out = encode(&w, &dir.path().join("clip"), Format::Wav, None).unwrap();
         assert_eq!(out.extension().unwrap(), "wav");
         assert_eq!(std::fs::read(out).unwrap(), std::fs::read(&w).unwrap());
+        // Nothing is left under a part name.
+        assert!(!dir.path().join("clip.part.wav").exists());
+        assert_eq!(
+            part_name(&dir.path().join("rom-60s"), "mp3"),
+            dir.path().join("rom-60s.part.mp3")
+        );
     }
 
     #[test]

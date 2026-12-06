@@ -318,27 +318,61 @@ pub fn existing_audio(media_dir: &Path, game_name: &str) -> Option<PathBuf> {
 /// file. Refuses to replace an existing file unless `force`.
 pub fn install(clip: &Path, media_dir: &Path, game_name: &str, force: bool) -> Result<PathBuf> {
     let ext = clip.extension().and_then(|e| e.to_str()).unwrap_or("mp3");
+    if !valid_game_name(game_name) {
+        bail!("GameName {game_name:?} can't be a file name");
+    }
     let dir = audio_dir(media_dir);
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let dest = dir.join(format!("{game_name}.{ext}"));
-    if dest.exists() && !force {
-        bail!("{} already exists", dest.display());
-    }
-    let part = dir.join(format!("{game_name}.{ext}.vpae-part"));
-    std::fs::copy(clip, &part).with_context(|| format!("writing {}", part.display()))?;
-    if force {
-        // The same name in any audio format, so Popper is left with just this one.
-        for e in AUDIO_EXTS {
-            let old = dir.join(format!("{game_name}.{e}"));
-            if old.is_file() {
-                std::fs::remove_file(&old)
-                    .with_context(|| format!("replacing {}", old.display()))?;
-            }
+    // Any plain `Game.<audio ext>` counts: one added since the run was
+    // planned mustn't end up with a second file beside it.
+    let taken = || {
+        AUDIO_EXTS
+            .iter()
+            .map(|e| dir.join(format!("{game_name}.{e}")))
+            .find(|p| p.is_file())
+    };
+    if !force {
+        if let Some(t) = taken() {
+            bail!("{} already exists", t.display());
         }
     }
-    std::fs::rename(&part, &dest)
-        .with_context(|| format!("renaming {} to {}", part.display(), dest.display()))?;
+    let part = dir.join(format!("{game_name}.{ext}.vpae-part"));
+    let placed = (|| -> Result<()> {
+        std::fs::copy(clip, &part).with_context(|| format!("writing {}", part.display()))?;
+        if force {
+            // The same name in any audio format, so Popper is left with just this one.
+            for e in AUDIO_EXTS {
+                let old = dir.join(format!("{game_name}.{e}"));
+                if old.is_file() {
+                    std::fs::remove_file(&old)
+                        .with_context(|| format!("replacing {}", old.display()))?;
+                }
+            }
+        } else if let Some(t) = taken() {
+            bail!("{} already exists", t.display());
+        }
+        std::fs::rename(&part, &dest)
+            .with_context(|| format!("renaming {} to {}", part.display(), dest.display()))
+    })();
+    if let Err(e) = placed {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
     Ok(dest)
+}
+
+/// A GameName that is safe as a file name in the Audio folder: no path
+/// separators, drive or stream colons, `..`, or characters Windows refuses.
+pub fn valid_game_name(name: &str) -> bool {
+    let t = name.trim();
+    !t.is_empty()
+        && t != "."
+        && t != ".."
+        && !name.ends_with(['.', ' '])
+        && !name.chars().any(|c| {
+            c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        })
 }
 
 #[cfg(test)]

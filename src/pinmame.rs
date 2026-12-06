@@ -228,6 +228,12 @@ type RunFn = unsafe extern "C" fn(*const c_char) -> c_int;
 type IntFn = unsafe extern "C" fn() -> c_int;
 type SetIntFn = unsafe extern "C" fn(c_int);
 type SetSwitchFn = unsafe extern "C" fn(c_int, c_int);
+
+/// Highest switch number handed to PinMAME (WPC's flipper switches are in
+/// the 100s; nothing real comes near this).
+const MAX_SWITCH: c_int = 255;
+/// Mechanisms handed to PinMAME at most (its own limit is lower still).
+const MAX_MECHS: usize = 10;
 type GameCallback = unsafe extern "system" fn(*mut PinmameGame, *mut c_void);
 type GetGameFn = unsafe extern "C" fn(*const c_char, GameCallback, *mut c_void) -> c_int;
 
@@ -517,7 +523,9 @@ fn load(dll: &Path) -> Result<Library> {
 fn copy_into(zip: &Path, roms: &Path) -> Result<()> {
     let dest = roms.join(zip.file_name().context("zip has no name")?);
     if !dest.exists() {
-        std::fs::copy(zip, &dest)
+        // Bytes only: a read-only ROM zip's attribute would come along with
+        // std::fs::copy and keep the scratch folder from being deleted.
+        std::fs::write(&dest, std::fs::read(zip)?)
             .with_context(|| format!("copying {} to {}", zip.display(), dest.display()))?;
     }
     Ok(())
@@ -558,7 +566,7 @@ pub fn run(
         bail!("PinMAME can't use the scratch folder {path} (must be ASCII, under {PINMAME_MAX_PATH} bytes)");
     }
     let alias = find_alias_file(dll, rom_dirs).and_then(|f| {
-        std::fs::copy(&f, scratch.join("alias.txt")).ok()?;
+        std::fs::write(scratch.join("alias.txt"), std::fs::read(&f).ok()?).ok()?;
         std::fs::read_to_string(f).ok()
     });
     // The game PinMAME will actually load (an alias names another set).
@@ -605,7 +613,13 @@ pub fn run(
     let is_running = sym!(b"PinmameIsRunning\0", IntFn);
     let set_handle_keyboard = sym!(b"PinmameSetHandleKeyboard\0", SetIntFn);
     let set_handle_mechanics = sym!(b"PinmameSetHandleMechanics\0", SetIntFn);
-    let set_switch = sym!(b"PinmameSetSwitch\0", SetSwitchFn);
+    let set_switch_raw = sym!(b"PinmameSetSwitch\0", SetSwitchFn);
+    // Switch numbers come from table scripts: only sane ones reach PinMAME.
+    let set_switch = |sw: c_int, on: c_int| {
+        if (1..=MAX_SWITCH).contains(&sw) {
+            unsafe { set_switch_raw(sw, on) }
+        }
+    };
     let set_dip = unsafe { lib.get::<SetSwitchFn>(b"PinmameSetDIP\0") }
         .ok()
         .map(|s| *s);
@@ -751,24 +765,25 @@ pub fn run(
             mechs_set = true;
             if let Some(set_mech) = set_mech {
                 let mut any = false;
-                for (i, m) in mechs.iter().enumerate() {
+                // Values from the table script, kept to sane ranges.
+                for (i, m) in mechs.iter().take(MAX_MECHS).enumerate() {
                     let mut c = MechConfig {
                         mtype: m.mtype,
-                        sol1: m.sol1,
-                        sol2: m.sol2,
-                        length: m.length,
-                        steps: m.steps,
+                        sol1: m.sol1.clamp(0, MAX_SWITCH),
+                        sol2: m.sol2.clamp(0, MAX_SWITCH),
+                        length: m.length.clamp(0, 1_000_000),
+                        steps: m.steps.clamp(0, 100_000),
                         initial_pos: 0,
-                        acc: m.acc,
-                        ret: m.ret,
+                        acc: m.acc.clamp(0, 1_000),
+                        ret: m.ret.clamp(0, 1_000),
                         sw: [MechSwitchConfig::default(); PINMAME_MAX_MECHSW],
                     };
                     // PinMAME's list ends at the first switch 0: room for 19.
-                    for (slot, &(sw, a, b, p)) in
-                        c.sw.iter_mut()
-                            .take(PINMAME_MAX_MECHSW - 1)
-                            .zip(m.switches.iter().filter(|s| s.0 != 0))
-                    {
+                    for (slot, &(sw, a, b, p)) in c.sw.iter_mut().take(PINMAME_MAX_MECHSW - 1).zip(
+                        m.switches
+                            .iter()
+                            .filter(|s| (1..=MAX_SWITCH).contains(&s.0)),
+                    ) {
                         *slot = MechSwitchConfig {
                             sw_no: sw,
                             start_pos: a,
@@ -788,7 +803,7 @@ pub fn run(
         }
         if !balls_in && clock.elapsed().as_secs_f64() > 2.0 && now() > 2.0 {
             for &sw in trough {
-                unsafe { set_switch(sw, 1) };
+                set_switch(sw, 1);
             }
             balls_in = true;
         }
@@ -802,7 +817,7 @@ pub fn run(
                 }
                 match p.state {
                     PulseState::Pending if t >= p.at => {
-                        unsafe { set_switch(p.switch, 1) };
+                        set_switch(p.switch, 1);
                         println!("[{t:5.1} s] {} switch {} on", p.what, p.switch);
                         p.state = PulseState::Down;
                         busy.push(p.switch);
@@ -818,7 +833,7 @@ pub fn run(
                         }
                     }
                     PulseState::Down if t >= p.at + p.held => {
-                        unsafe { set_switch(p.switch, 0) };
+                        set_switch(p.switch, 0);
                         p.state = PulseState::Done;
                         busy.push(p.switch);
                     }

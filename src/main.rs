@@ -189,9 +189,10 @@ fn run(cli: Cli) -> Result<()> {
             .with_context(|| format!("no batch {n} (run `restore` to list them)"))?;
         let r = backup::restore(b)?;
         log::info!(
-            "Restored {} file(s), {} left in the batch (new audio in their place)",
+            "Restored {} file(s), {} left in the batch (new audio in their place), {} failed (see above)",
             r.restored,
-            r.skipped
+            r.skipped,
+            r.failed
         );
         return Ok(());
     }
@@ -257,7 +258,10 @@ fn run(cli: Cli) -> Result<()> {
                 opts: &opts,
                 dll,
                 ffmpeg,
-                parallel: parallel.unwrap_or_else(record::default_parallel).max(1),
+                // More emulators than cores all fall behind real time.
+                parallel: parallel
+                    .unwrap_or_else(record::default_parallel)
+                    .clamp(1, record::max_parallel()),
                 cancel: None,
                 on_progress: None,
                 batch: Default::default(),

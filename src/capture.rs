@@ -628,6 +628,15 @@ pub fn finish_clip(cut: &[i16], channels: usize, rate: usize, finish: &Finish) -
                         _ => break,
                     }
                 }
+                // Still over after the last pass: scaled down the rest of
+                // the way, so the limit always holds.
+                if let Some(tp) = true_peak(&quant(&x), channels, rate).filter(|&tp| tp > TRUE_PEAK)
+                {
+                    let g = TRUE_PEAK / tp * 0.99;
+                    for v in x.iter_mut() {
+                        *v *= g;
+                    }
+                }
             }
             None => {
                 let gain = (0.8 * i16::MAX as f64 / peak).min(MAX_PEAK_GAIN);

@@ -829,7 +829,7 @@ fn work_dir() -> PathBuf {
 /// Puts a worker in a job that's killed when this process ends (Ctrl-C, a
 /// closed console), so no emulator is left running.
 #[cfg(windows)]
-fn kill_with_us(child: &std::process::Child) {
+pub(crate) fn kill_with_us(child: &std::process::Child) {
     use std::os::windows::io::AsRawHandle;
     use std::sync::OnceLock;
     use windows::Win32::Foundation::HANDLE;
@@ -859,7 +859,7 @@ fn kill_with_us(child: &std::process::Child) {
 }
 
 #[cfg(not(windows))]
-fn kill_with_us(_child: &std::process::Child) {}
+pub(crate) fn kill_with_us(_child: &std::process::Child) {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -1212,6 +1212,7 @@ impl Runner<'_> {
                 &look.fingerprint,
                 &look.what,
                 "no music found in the table's files",
+                true,
                 summary,
             );
         };
@@ -1233,6 +1234,9 @@ impl Runner<'_> {
         // music (a blank nvram leaves Attack from Mars' volume near zero
         // after it): the other ways are tried.
         let enough = full_enough(self.opts.seconds);
+        // A retry that failed (killed for time, crashed) says nothing of the
+        // ROM: "no music" is then not remembered as a verdict.
+        let flaky = std::cell::Cell::new(false);
         let attempt = |nvram: Option<&Path>, no_escape: bool, twice: bool, bare: bool| {
             let _ = std::fs::remove_dir_all(&tmp);
             let o = match self.spawn_worker(job, &tmp, nvram, no_escape, twice, bare) {
@@ -1242,6 +1246,9 @@ impl Runner<'_> {
                     Outcome::Failed
                 }
             };
+            if o == Outcome::Failed {
+                flaky.set(true);
+            }
             if o != Outcome::Recorded {
                 return o;
             }
@@ -1347,7 +1354,7 @@ impl Runner<'_> {
                 // Every table has its own music now: the ROM still gave
                 // none, so a clip of it from an earlier run (a jingle)
                 // mustn't come back, and the next run needn't try it again.
-                if outcome == Outcome::Nothing {
+                if outcome == Outcome::Nothing && !flaky.get() {
                     self.cache.remove_clips(&job.rom, self.opts.seconds);
                     let why = "the ROM gave no music";
                     if let Err(e) = self
@@ -1370,7 +1377,22 @@ impl Runner<'_> {
         } else {
             "PinMAME couldn't start the ROM"
         };
-        self.finish(job, outcome, &tmp, &fp, ROM_RECORDING, reason, summary)
+        if outcome == Outcome::Nothing && flaky.get() {
+            log::info!(
+                "{}: no music, but a try failed: not remembered, tried again next run",
+                job.rom
+            );
+        }
+        self.finish(
+            job,
+            outcome,
+            &tmp,
+            &fp,
+            ROM_RECORDING,
+            reason,
+            !flaky.get(),
+            summary,
+        )
     }
 
     /// Looks for the music in the tables' own files; on success it's in
@@ -1471,6 +1493,8 @@ impl Runner<'_> {
         fp: &str,
         what: &str,
         reason: &str,
+        // Whether a "no music" may be remembered as a verdict.
+        verdict: bool,
         summary: &Mutex<Summary>,
     ) -> Outcome {
         let mut s = summary.lock().unwrap_or_else(|e| e.into_inner());
@@ -1500,6 +1524,9 @@ impl Runner<'_> {
                 drop(s);
                 let _ = std::fs::remove_dir_all(tmp);
                 return Outcome::Failed;
+            }
+            Outcome::Nothing | Outcome::NotStarted if !verdict => {
+                s.nothing += 1;
             }
             Outcome::Nothing | Outcome::NotStarted => {
                 s.nothing += 1;
@@ -1696,7 +1723,9 @@ impl Runner<'_> {
             })
             .collect();
         let timeline = capture::Timeline::NORMAL;
-        let limit = Duration::from_secs_f64(timeline.max_seconds(self.opts.seconds) * 1.5 + 60.0);
+        // The worker gives up itself at 1.5x + 15 s after PinMAME runs; this
+        // leaves room for loading, ROM copies and the levelling passes.
+        let limit = Duration::from_secs_f64(timeline.max_seconds(self.opts.seconds) * 1.5 + 150.0);
         let started = Instant::now();
         let status = loop {
             if let Some(st) = child.try_wait()? {

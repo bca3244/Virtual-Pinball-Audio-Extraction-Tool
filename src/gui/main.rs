@@ -162,6 +162,10 @@ struct App {
     /// A table sent back to its music found by itself (from Music…):
     /// recorded again at once.
     go_automatic: Option<Key>,
+    /// A table sent back to its ROM recording from Music…: (key, media
+    /// folder, GameName, the choice it had). The choice comes back if the
+    /// recording doesn't install anything.
+    unpinned: Option<(Key, PathBuf, String, String)>,
     /// Tables in the run going on.
     run_tables: usize,
     /// Closing was asked for while recording: asking whether to stop.
@@ -208,6 +212,7 @@ impl App {
             choices: Default::default(),
             choices_gen: Default::default(),
             go_automatic: None,
+            unpinned: None,
             run_tables: 0,
             ask_close: false,
             close_when_done: false,
@@ -255,7 +260,7 @@ impl App {
         let r = result.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let scanned = (|| {
+            let scanned = applog::guarded(|| {
                 let dir = popper::find(popper.as_deref())?;
                 let db = popper::Db::open(&dir)?;
                 let cache = state::Cache::open(Some(&cache))?;
@@ -271,7 +276,7 @@ impl App {
                     emus,
                     installed,
                 })
-            })();
+            });
             *r.lock().unwrap_or_else(|e| e.into_inner()) = Some(JobResult::Scanned(scanned));
             ctx.request_repaint();
         });
@@ -497,8 +502,13 @@ impl App {
         });
         if let Some(i) = restore {
             let (failed, msg) = match backup::restore(&self.batches[i]) {
+                Ok(r) if r.failed > 0 => (true, format!(
+                    "Restored {} file(s); {} couldn't be moved back (in use? see the log) and stay in the batch.",
+                    r.restored,
+                    r.failed
+                )),
                 Ok(r) if r.skipped > 0 => (false, format!(
-                    "Restored {} file(s); {} left in the batch because new audio is in their place.",
+                    "Restored {} file(s); {} left in the batch because new audio is in their place (Remove it first to bring the old back).",
                     r.restored,
                     r.skipped
                 )),
@@ -667,12 +677,42 @@ impl App {
                 if failed {
                     self.show_log = true;
                 }
+                self.give_back_pin();
                 if self.close_when_done {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     return;
                 }
                 self.rescan(ctx);
             }
+        }
+    }
+
+    /// After a re-record from Music…'s ROM row: if nothing was installed
+    /// (failed, cancelled, no music), the table keeps the choice it had,
+    /// since that's still the audio in place.
+    fn give_back_pin(&mut self) {
+        let Some((k, media, game, pin)) = self.unpinned.take() else {
+            return;
+        };
+        if matches!(self.live.get(&k), Some(Live::Got(..))) {
+            return;
+        }
+        let r = state::Cache::open(Some(&self.cache)).and_then(|c| {
+            c.set_pin(&media, &game, Some(&pin))
+                .map_err(anyhow::Error::from)
+        });
+        match r {
+            Ok(()) => {
+                log::info!("{game}: nothing new installed; it keeps the music chosen for it");
+                let (failed, msg) = self.notice.take().unwrap_or_default();
+                self.notice = Some((
+                    failed,
+                    format!("{msg} The table keeps the music chosen for it.")
+                        .trim()
+                        .to_string(),
+                ));
+            }
+            Err(e) => log::warn!("{game}: couldn't keep its chosen music: {e:#}"),
         }
     }
 
@@ -699,12 +739,15 @@ impl App {
                 if current.load(Ordering::SeqCst) != gen {
                     return;
                 }
-                let n = record::choices(&e, &opts).len();
+                let n = applog::guarded(|| Ok(record::choices(&e, &opts).len())).unwrap_or(0);
                 with += (n > 0) as usize;
-                counts
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(key(&e), n);
+                let mut counts = counts.lock().unwrap_or_else(|e| e.into_inner());
+                // A newer scan may have started while this table was read.
+                if current.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                counts.insert(key(&e), n);
+                drop(counts);
                 ctx.request_repaint();
             }
             log::info!(
@@ -1371,7 +1414,10 @@ impl App {
                         if r.can_pick {
                             // Chosen by hand: open, so it can go back to Automatic.
                             let found = choices.get(&k).copied();
-                            let offer = r.entry.pin.is_some() || found.is_some_and(|n| n > 0);
+                            // Or a hand-picked file still in place (its choice
+                            // forgotten): open, so it can go back to the ROM.
+                            let picked = r.installed.as_ref().is_some_and(|i| i.source.starts_with("pick:"));
+                            let offer = r.entry.pin.is_some() || picked || found.is_some_and(|n| n > 0);
                             let b = ui.add_enabled(!busy && offer, egui::Button::new("Music…").small());
                             let b = match found {
                                 _ if offer => b.on_hover_text("Listen to the music found in this table's own files, and choose which to use"),
@@ -1651,6 +1697,23 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.ask_close = true;
         }
+        // Music…'s Use moves the old audio aside and puts the new in place:
+        // closing midway would leave it half done.
+        let installing = self.picker.as_ref().is_some_and(|pk| {
+            pk.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .working
+                .as_deref()
+                .is_some_and(|w| w.starts_with("Installing"))
+        });
+        if ctx.input(|i| i.viewport().close_requested()) && installing {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.notice = Some((
+                false,
+                "Installing the chosen music: close again once it's done.".into(),
+            ));
+        }
         self.shortcuts(&ctx);
         egui::Panel::top("top").show(ui, |ui| {
             ui.add_space(4.0);
@@ -1705,6 +1768,10 @@ impl eframe::App for App {
         if let Some(k) = self.go_automatic.take() {
             if !self.busy() {
                 self.record_tables(&ctx, HashSet::from([k]), true);
+                if self.job.is_none() {
+                    // Not started (Popper unreadable): nothing changed.
+                    self.give_back_pin();
+                }
             } else {
                 // The list is being read: once it's done.
                 self.go_automatic = Some(k);

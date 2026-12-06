@@ -64,6 +64,12 @@ pub fn log_lines() -> Vec<String> {
 
 pub fn init_log(cache: Option<&Path>) {
     let file = cache.and_then(|d| {
+        // Kept from growing without end: started afresh past 10 MB (the
+        // last one kept as .old).
+        let path = d.join("vp-audio-extract.log");
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > 10 * 1024 * 1024) {
+            let _ = std::fs::rename(&path, d.join("vp-audio-extract.log.old"));
+        }
         std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -77,4 +83,29 @@ pub fn init_log(cache: Option<&Path>) {
     });
     let _ = log::set_logger(gl);
     log::set_max_level(log::LevelFilter::Info);
+    // The GUI has no console: a panic's message goes to the log, where the
+    // "stopped unexpectedly (see the log)" banner sends people.
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let at = info
+            .location()
+            .map(|l| format!(" at {}:{}", l.file(), l.line()))
+            .unwrap_or_default();
+        let msg = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "(no message)".into());
+        log::error!("internal error{at}: {msg}");
+        previous(info);
+    }));
+}
+
+/// Runs `f` on a background thread's behalf: a panic in it comes back as
+/// an error (already logged by the panic hook), so the thread still reports
+/// a result and the window never waits on it forever.
+pub fn guarded<T>(f: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("it stopped unexpectedly (see the log)")))
 }

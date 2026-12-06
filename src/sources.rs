@@ -492,15 +492,23 @@ fn child_ci(dir: &Path, name: &str) -> Option<PathBuf> {
 }
 
 /// `rel` (a script path, `\` or `/` separated) under `base`, ignoring case.
+/// None when it names nothing below `base` (`"\"` alone would be `base`
+/// itself: a shared Music folder holding every table's music), or when it
+/// would leave `base` (`..`, a drive or stream colon).
 fn resolve(base: &Path, rel: &str) -> Option<PathBuf> {
     let mut p = base.to_path_buf();
+    let mut named = false;
     for part in rel
         .split(['\\', '/'])
         .filter(|s| !s.is_empty() && *s != ".")
     {
+        if part == ".." || part.contains(':') {
+            return None;
+        }
         p = child_ci(&p, part)?;
+        named = true;
     }
-    Some(p)
+    named.then_some(p)
 }
 
 fn candidates(t: &Table) -> Vec<Candidate> {
@@ -741,7 +749,10 @@ fn script_refs(script: &str) -> ScriptRefs {
                         .trim_start()
                         .trim_start_matches(',')
                         .trim_start();
-                    if after.starts_with("-1") && !r.looped.contains(name) {
+                    let looped = after
+                        .strip_prefix("-1")
+                        .is_some_and(|t| !t.starts_with(|c: char| c.is_ascii_digit()));
+                    if looped && !r.looped.contains(name) {
                         r.looped.push(name.clone());
                     }
                 }
@@ -752,7 +763,10 @@ fn script_refs(script: &str) -> ScriptRefs {
                 if var.contains("pup") || var == "pgamename" {
                     if let Some((_, v)) = literals(&stmt[eq..]).first() {
                         let v = v.trim();
-                        if !v.is_empty() && !v.contains(['\\', '/', ':']) {
+                        if !v.is_empty()
+                            && !v.contains(['\\', '/', ':'])
+                            && !v.chars().all(|c| c == '.')
+                        {
                             r.pup_names.push(v.to_string());
                         }
                     }
@@ -829,9 +843,9 @@ fn altsound_music(dir: &Path) -> Vec<PathBuf> {
         let text = String::from_utf8_lossy(&text);
         let mut lines = text.lines();
         let Some(header) = lines.next() else { continue };
-        let cols: Vec<String> = header
-            .split(',')
-            .map(|c| c.trim().trim_matches('"').to_ascii_uppercase())
+        let cols: Vec<String> = csv_fields(header.trim_start_matches('\u{feff}'))
+            .into_iter()
+            .map(|c| c.to_ascii_uppercase())
             .collect();
         let col = |n: &str| cols.iter().position(|c| c == n);
         let Some(fname) = col("FNAME") else { continue };
@@ -841,7 +855,7 @@ fn altsound_music(dir: &Path) -> Vec<PathBuf> {
             continue;
         }
         for l in lines {
-            let f: Vec<&str> = l.split(',').map(|c| c.trim().trim_matches('"')).collect();
+            let f = csv_fields(l);
             let music = match (kind, channel) {
                 (Some(k), _) => f.get(k).is_some_and(|v| v.eq_ignore_ascii_case("music")),
                 (None, Some(c)) => f.get(c).is_some_and(|v| v.trim() == "0"),
@@ -854,7 +868,7 @@ fn altsound_music(dir: &Path) -> Vec<PathBuf> {
                 .and_then(|i| f.get(i))
                 .is_some_and(|v| v.trim() == "100");
             if let Some(p) = f.get(fname).and_then(|n| resolve(dir, n)) {
-                if p.is_file() && !out.iter().any(|(_, q)| *q == p) {
+                if p.is_file() && is_audio(&p) && !out.iter().any(|(_, q)| *q == p) {
                     out.push((loops, p));
                 }
             }
@@ -979,6 +993,8 @@ fn pup_music(pack: &Path) -> Vec<PupFile> {
 /// (`TopperCallOut`, `audiocallouts`, `SFX`, `Sounds`).
 fn speech_or_effects(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
+    // "Soundtrack" is music, though it contains "sound".
+    let n = n.replace("soundtrack", "");
     [
         "callout", "voice", "speech", "sfx", "sound", "effect", "quote",
     ]
@@ -1356,6 +1372,7 @@ fn with_ffmpeg(
     let mut child = cmd
         .spawn()
         .with_context(|| format!("running {}", ff.display()))?;
+    crate::record::kill_with_us(&child);
     let started = Instant::now();
     let status = loop {
         if let Some(st) = child.try_wait()? {
@@ -1379,6 +1396,34 @@ fn with_ffmpeg(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_stays_below_its_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let music = dir.path().join("Music");
+        std::fs::create_dir_all(music.join("Table")).unwrap();
+        assert!(resolve(&music, "\\").is_none());
+        assert!(resolve(&music, "").is_none());
+        assert!(resolve(&music, "..\\Music").is_none());
+        assert!(resolve(&music, "C:\\Music").is_none());
+        assert_eq!(resolve(&music, "table\\").unwrap(), music.join("Table"));
+    }
+
+    #[test]
+    fn soundtrack_is_music_and_csv_quotes_hold() {
+        assert!(!speech_or_effects("Soundtrack"));
+        assert!(speech_or_effects("Sounds"));
+        assert_eq!(
+            csv_fields("\"a, b\",MUSIC,x.ogg"),
+            vec!["a, b", "MUSIC", "x.ogg"]
+        );
+    }
+
+    #[test]
+    fn playsound_loop_count_exactly_minus_one() {
+        let r = script_refs("PlaySound \"a\", -1\nPlaySound \"b\", -10\n");
+        assert_eq!(r.looped, vec!["a".to_string()]);
+    }
 
     #[test]
     fn script_music_loops_and_pup_names() {
