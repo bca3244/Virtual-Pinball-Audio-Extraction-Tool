@@ -369,7 +369,6 @@ pub fn valid_game_name(name: &str) -> bool {
     !t.is_empty()
         && t != "."
         && t != ".."
-        && !name.ends_with(['.', ' '])
         && !name.chars().any(|c| {
             c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
         })

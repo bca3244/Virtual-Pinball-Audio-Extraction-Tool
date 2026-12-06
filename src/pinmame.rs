@@ -229,8 +229,10 @@ type IntFn = unsafe extern "C" fn() -> c_int;
 type SetIntFn = unsafe extern "C" fn(c_int);
 type SetSwitchFn = unsafe extern "C" fn(c_int, c_int);
 
-/// Highest switch number handed to PinMAME (WPC's flipper switches are in
-/// the 100s; nothing real comes near this).
+/// Switch numbers handed to PinMAME: core scripts use 0 and negative ones
+/// for cabinet switches (`swCPUDiag = -7`), WPC's flippers are in the
+/// 100s; nothing real comes near either end.
+const SWITCHES: std::ops::RangeInclusive<c_int> = -64..=255;
 const MAX_SWITCH: c_int = 255;
 /// Mechanisms handed to PinMAME at most (its own limit is lower still).
 const MAX_MECHS: usize = 10;
@@ -616,8 +618,10 @@ pub fn run(
     let set_switch_raw = sym!(b"PinmameSetSwitch\0", SetSwitchFn);
     // Switch numbers come from table scripts: only sane ones reach PinMAME.
     let set_switch = |sw: c_int, on: c_int| {
-        if (1..=MAX_SWITCH).contains(&sw) {
+        if SWITCHES.contains(&sw) {
             unsafe { set_switch_raw(sw, on) }
+        } else if on != 0 {
+            println!("switch {sw} ignored (out of range)");
         }
     };
     let set_dip = unsafe { lib.get::<SetSwitchFn>(b"PinmameSetDIP\0") }
@@ -782,7 +786,7 @@ pub fn run(
                     for (slot, &(sw, a, b, p)) in c.sw.iter_mut().take(PINMAME_MAX_MECHSW - 1).zip(
                         m.switches
                             .iter()
-                            .filter(|s| (1..=MAX_SWITCH).contains(&s.0)),
+                            .filter(|s| s.0 != 0 && SWITCHES.contains(&s.0)),
                     ) {
                         *slot = MechSwitchConfig {
                             sw_no: sw,

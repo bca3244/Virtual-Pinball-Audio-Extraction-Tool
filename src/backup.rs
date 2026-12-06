@@ -32,23 +32,27 @@ pub fn new_batch(cache_dir: &Path) -> PathBuf {
 
 /// Moves a file, across drives too, never replacing anything at `to` (a
 /// plain rename would, on Windows: a backup of the same name made at the
-/// same moment by another run must survive). A hard link, else a copy made
-/// with `create_new`, then the original is deleted. On failure the file is
-/// where it was and nothing is left at `to`.
+/// same moment by another run must survive). On failure the file is where
+/// it was and nothing is left at `to`.
 fn move_file(from: &Path, to: &Path) -> Result<()> {
     if to.exists() {
         anyhow::bail!("{} exists already", to.display());
     }
-    let placed = match std::fs::hard_link(from, to) {
-        Ok(()) => Ok(()),
-        // Taken between the check and the link: someone else's file.
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e.into()),
-        // Another drive, or a file system without hard links.
-        Err(_) => copy_new(from, to),
-    };
-    if let Err(e) = placed {
-        return Err(e.context(format!("moving {} to {}", from.display(), to.display())));
+    match rename_no_replace(from, to) {
+        Ok(()) => return Ok(()),
+        // Taken meanwhile, or in use (Popper playing it?): left as it was.
+        Err(e) if !cross_device(&e) => {
+            return Err(anyhow::Error::from(e).context(format!(
+                "moving {} to {}",
+                from.display(),
+                to.display()
+            )))
+        }
+        Err(_) => {}
     }
+    // Another drive: a copy, then the original deleted.
+    copy_new(from, to)
+        .map_err(|e| e.context(format!("copying {} to {}", from.display(), to.display())))?;
     if let Err(e) = std::fs::remove_file(from) {
         // In use (Popper playing it?): leave it where it was.
         let _ = std::fs::remove_file(to);
@@ -57,15 +61,55 @@ fn move_file(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Copies `from` to a `to` that mustn't exist yet; nothing is left at `to`
-/// if the copy fails partway.
+/// A rename that fails rather than replace: `MoveFileExW` without
+/// REPLACE_EXISTING (same volume only; an open file fails cleanly).
+#[cfg(windows)]
+fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVE_FILE_FLAGS};
+    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
+    let (f, t) = (wide(from), wide(to));
+    unsafe { MoveFileExW(PCWSTR(f.as_ptr()), PCWSTR(t.as_ptr()), MOVE_FILE_FLAGS(0)) }
+        .map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF))
+}
+
+/// Elsewhere: a hard link (fails if `to` exists), then the old name removed.
+#[cfg(not(windows))]
+fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(from, to)?;
+    if let Err(e) = std::fs::remove_file(from) {
+        let _ = std::fs::remove_file(to);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// The rename failed only because `to` is on another drive (or the file
+/// system can't link): worth a copy.
+fn cross_device(e: &std::io::Error) -> bool {
+    // ERROR_NOT_SAME_DEVICE on Windows, EXDEV elsewhere; EPERM/ENOTSUP
+    // where hard links aren't supported.
+    matches!(e.raw_os_error(), Some(17) if cfg!(windows))
+        || (!cfg!(windows)
+            && (e.kind() == std::io::ErrorKind::CrossesDevices
+                || e.kind() == std::io::ErrorKind::Unsupported
+                || e.raw_os_error() == Some(1)))
+}
+
+/// Copies `from` to a `to` that mustn't exist yet, keeping its modified
+/// time (how this tool knows the audio it installed); nothing is left at
+/// `to` if the copy fails partway.
 fn copy_new(from: &Path, to: &Path) -> Result<()> {
     let mut src = std::fs::File::open(from)?;
+    let modified = src.metadata()?.modified()?;
     let mut dst = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(to)?;
-    let copied = std::io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all());
+    let copied = std::io::copy(&mut src, &mut dst)
+        .and_then(|_| dst.set_modified(modified))
+        .and_then(|()| dst.sync_all());
     drop(dst);
     if let Err(e) = copied {
         let _ = std::fs::remove_file(to);
