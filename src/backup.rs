@@ -30,28 +30,109 @@ pub fn new_batch(cache_dir: &Path) -> PathBuf {
     dir
 }
 
-/// Moves a file, across drives too (rename, else copy then delete). On
-/// failure the file is where it was and nothing is left at `to`.
+/// Moves a file, across drives too, never replacing anything at `to` (a
+/// plain rename would, on Windows: a backup of the same name made at the
+/// same moment by another run must survive). On failure the file is where
+/// it was and nothing is left at `to`.
 fn move_file(from: &Path, to: &Path) -> Result<()> {
-    if std::fs::rename(from, to).is_ok() {
-        return Ok(());
+    if to.exists() {
+        anyhow::bail!("{} exists already", to.display());
     }
-    let mut part = to.as_os_str().to_owned();
-    part.push(".vpae-part");
-    let part = PathBuf::from(part);
-    let copied = std::fs::copy(from, &part)
-        .map_err(anyhow::Error::from)
-        .and_then(|_| std::fs::rename(&part, to).map_err(anyhow::Error::from));
-    if let Err(e) = copied {
-        let _ = std::fs::remove_file(&part);
-        return Err(e.context(format!("copying {} to {}", from.display(), to.display())));
+    match rename_no_replace(from, to) {
+        Ok(()) => return Ok(()),
+        // Taken meanwhile, or in use (Popper playing it?): left as it was.
+        Err(e) if !cross_device(&e) => {
+            return Err(anyhow::Error::from(e).context(format!(
+                "moving {} to {}",
+                from.display(),
+                to.display()
+            )))
+        }
+        Err(_) => {}
     }
+    // Another drive: a copy, then the original deleted.
+    copy_new(from, to)
+        .map_err(|e| e.context(format!("copying {} to {}", from.display(), to.display())))?;
     if let Err(e) = std::fs::remove_file(from) {
         // In use (Popper playing it?): leave it where it was.
         let _ = std::fs::remove_file(to);
         return Err(anyhow::Error::from(e).context(format!("removing {}", from.display())));
     }
     Ok(())
+}
+
+/// A rename that fails rather than replace: `MoveFileExW` without
+/// REPLACE_EXISTING (same volume only; an open file fails cleanly).
+#[cfg(windows)]
+fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVE_FILE_FLAGS};
+    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
+    let (f, t) = (wide(from), wide(to));
+    unsafe { MoveFileExW(PCWSTR(f.as_ptr()), PCWSTR(t.as_ptr()), MOVE_FILE_FLAGS(0)) }
+        .map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF))
+}
+
+/// Elsewhere: a hard link (fails if `to` exists), then the old name removed.
+#[cfg(not(windows))]
+fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(from, to)?;
+    if let Err(e) = std::fs::remove_file(from) {
+        let _ = std::fs::remove_file(to);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// The rename failed only because `to` is on another drive (or the file
+/// system can't link): worth a copy.
+fn cross_device(e: &std::io::Error) -> bool {
+    // ERROR_NOT_SAME_DEVICE on Windows, EXDEV elsewhere; EPERM/ENOTSUP
+    // where hard links aren't supported.
+    matches!(e.raw_os_error(), Some(17) if cfg!(windows))
+        || (!cfg!(windows)
+            && (e.kind() == std::io::ErrorKind::CrossesDevices
+                || e.kind() == std::io::ErrorKind::Unsupported
+                || e.raw_os_error() == Some(1)))
+}
+
+/// Copies `from` to a `to` that mustn't exist yet, keeping its modified
+/// time (how this tool knows the audio it installed); nothing is left at
+/// `to` if the copy fails partway.
+fn copy_new(from: &Path, to: &Path) -> Result<()> {
+    let mut src = std::fs::File::open(from)?;
+    let modified = src.metadata()?.modified()?;
+    let mut dst = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)?;
+    let copied = std::io::copy(&mut src, &mut dst)
+        .and_then(|_| dst.set_modified(modified))
+        .and_then(|()| dst.sync_all());
+    drop(dst);
+    if let Err(e) = copied {
+        let _ = std::fs::remove_file(to);
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+/// A plain `Game.<ext>` whose place another plain `Game.<any audio ext>`
+/// has taken: restoring it beside that would leave Popper two files.
+/// Files this same restore put back (`back`) don't count.
+fn plain_taken(original: &Path, game: &str, back: &[PathBuf]) -> Option<PathBuf> {
+    let stem = original.file_stem()?.to_str()?.to_lowercase();
+    if stem != game.to_lowercase() {
+        return None;
+    }
+    let media = original.parent()?.parent()?;
+    popper::audio_files(media, game).into_iter().find(|p| {
+        !back.contains(p)
+            && p.file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.to_lowercase() == stem)
+    })
 }
 
 /// Moves all of the game's Audio media into `batch` and notes where each
@@ -235,6 +316,8 @@ pub struct Restored {
     pub restored: usize,
     /// Left in the batch because something is in their place now.
     pub skipped: usize,
+    /// Left in the batch because moving them back failed (see the log).
+    pub failed: usize,
 }
 
 /// Puts a batch's files back where they were. A file whose place is taken
@@ -243,13 +326,20 @@ pub struct Restored {
 /// keeps it).
 pub fn restore(batch: &Batch) -> Result<Restored> {
     let mut r = Restored::default();
-    let mut left = String::new();
+    let mut done_names = std::collections::HashSet::new();
+    let mut back: Vec<PathBuf> = Vec::new();
     for i in &batch.items {
-        if i.original.exists() {
+        let taken = if i.original.exists() {
+            Some(i.original.clone())
+        } else {
+            plain_taken(&i.original, &i.game, &back)
+        };
+        if let Some(t) = taken {
             log::warn!(
-                "{}: not restored, {} exists now",
+                "{}: not restored to {}, {} is there now (remove it first)",
                 i.game,
-                i.original.display()
+                i.original.display(),
+                t.display()
             );
             r.skipped += 1;
         } else {
@@ -263,7 +353,10 @@ pub fn restore(batch: &Batch) -> Result<Restored> {
                 Ok(()) => {
                     log::info!("{}: restored {}", i.game, i.original.display());
                     r.restored += 1;
-                    continue;
+                    back.push(i.original.clone());
+                    if let Some(n) = i.stored.file_name() {
+                        done_names.insert(n.to_string_lossy().into_owned());
+                    }
                 }
                 Err(e) => {
                     log::warn!(
@@ -271,22 +364,31 @@ pub fn restore(batch: &Batch) -> Result<Restored> {
                         i.game,
                         i.original.display()
                     );
-                    r.skipped += 1;
+                    r.failed += 1;
                 }
             }
         }
-        let stored = i
-            .stored
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        left.push_str(&format!("{}\t{stored}\t{}\n", i.game, i.original.display()));
     }
+    // The list as it is now (a run may have added to this batch meanwhile),
+    // less the lines of files just put back; written whole and renamed in.
+    let manifest = batch.dir.join(MANIFEST);
+    let now = std::fs::read_to_string(&manifest).unwrap_or_default();
+    let left: String = now
+        .lines()
+        .filter(|l| {
+            let stored = l.split('\t').nth(1).unwrap_or("");
+            !done_names.contains(stored) && batch.dir.join(stored).is_file()
+        })
+        .map(|l| format!("{l}\n"))
+        .collect();
     if left.is_empty() {
-        let _ = std::fs::remove_file(batch.dir.join(MANIFEST));
+        let _ = std::fs::remove_file(&manifest);
         let _ = std::fs::remove_dir(&batch.dir);
-    } else {
-        std::fs::write(batch.dir.join(MANIFEST), left).context("updating the restore list")?;
+    } else if left != now {
+        let tmp = batch.dir.join(format!("{MANIFEST}.vpae-part"));
+        std::fs::write(&tmp, &left)
+            .and_then(|()| std::fs::rename(&tmp, &manifest))
+            .context("updating the restore list")?;
     }
     Ok(r)
 }
@@ -350,6 +452,43 @@ mod tests {
         );
         assert!(list(&cache).is_empty());
         assert!(!batch.exists());
+    }
+
+    #[test]
+    fn restore_never_lands_beside_other_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let media = dir.path().join("media");
+        let audio = popper::audio_dir(&media);
+        std::fs::create_dir_all(&audio).unwrap();
+        std::fs::write(audio.join("Tron.ogg"), b"old ogg").unwrap();
+        std::fs::write(audio.join("Tron.wav"), b"old wav").unwrap();
+        let batch = dir.path().join("1700000000");
+        assert_eq!(remove_audio(&media, "Tron", &batch).unwrap(), 2);
+        // A new recording under another extension.
+        std::fs::write(audio.join("Tron.mp3"), b"new").unwrap();
+        let r = restore(&read_batch(&batch).unwrap()).unwrap();
+        assert_eq!((r.restored, r.skipped, r.failed), (0, 2, 0));
+        assert!(!audio.join("Tron.ogg").exists());
+        // Once it's removed, both old files come back together.
+        std::fs::remove_file(audio.join("Tron.mp3")).unwrap();
+        let r = restore(&read_batch(&batch).unwrap()).unwrap();
+        assert_eq!((r.restored, r.skipped), (2, 0));
+        assert!(!batch.exists());
+    }
+
+    #[test]
+    fn move_never_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        assert!(move_file(&a, &b).is_err());
+        assert_eq!(std::fs::read(&a).unwrap(), b"a");
+        assert_eq!(std::fs::read(&b).unwrap(), b"b");
+        std::fs::remove_file(&b).unwrap();
+        move_file(&a, &b).unwrap();
+        assert!(!a.exists());
+        assert_eq!(std::fs::read(&b).unwrap(), b"a");
     }
 
     #[test]

@@ -2,6 +2,20 @@
 
 Releases are published automatically when the version in `Cargo.toml` changes.
 
+## 0.3.3
+
+Fixes from a full code review (Fable). Nothing here changes what music a table gets in normal use; it closes gaps where a crash, a timeout or an odd file could leave the wrong result behind.
+- **Clips are written whole or not at all**: encodes go to a `.part` file and are renamed once complete, so an encode killed midway can't leave a broken clip that a later run installs as "cached". ffmpeg encodes time out after 2 minutes, and ffmpeg runs end with the app.
+- **A retry that failed isn't a verdict**: if a ROM gave no music but one of its retries crashed or timed out, "no music" is no longer remembered; the next run tries it again.
+- **Backups never overwrite**: files set aside for Restore are moved without replacing anything (and keep their dates across drives), so two removals at the same moment can't overwrite each other's backups.
+- **Restore never lands beside other audio**: an old `Game.ogg` isn't put back next to a new `Game.mp3` (Popper would get two). Remove the new one first; the banner now says so, and files that couldn't be moved back (in use) are reported as such. The restore list is updated without dropping lines added meanwhile.
+- **Install checks**: a GameName that can't be a file name (`:`, `\`, `..`) is refused, a `Game.<other ext>` added during a run isn't doubled, and a failed install leaves no `.vpae-part` file.
+- **Table files**: `PlayMusic MusicDir & "\" & song` no longer pulls in every file in the shared Music folder; PuP *Soundtrack* folders are read (they were skipped as sound effects); altsound CSVs honour quoted names; script paths can't climb out with `..` or a drive letter; altsound entries must be audio files; `Private`/`Public Const` and `&H` constants are read; `PlaySound ..., -10` isn't taken for a loop.
+- **Script values to PinMAME are bounded**: switch numbers -64 to 255, mechanism values clamped, at most 10 mechanisms.
+- **Music… window**: *Use* on the ROM row keeps the chosen music if the re-record installs nothing (failed, cancelled, no music), instead of silently forgetting it. The ROM row shows *In use* for tables whose automatic music is a PuP pack or table music (silent ROMs), and offers *Use* for audio restored or put there by hand. *Music…* stays available while a hand-picked file is in place.
+- **The window never hangs on an internal error**: a crash in a background task (reading tables, counting music, previews, Use) now ends with a message instead of a spinner forever, and every crash is written to the log. Closing the window while Music… is installing waits for it.
+- Smaller: the levelled clip's true peak is always under the limit; the app waits longer for a slow worker before killing a good recording; CLI `--parallel` is capped at the core count; ROM copies in the scratch folder aren't read-only; settings are saved atomically (failures logged); the log starts afresh past 10 MB; relative PATH entries aren't searched for ffmpeg.
+
 ## 0.3.2
 
 An obvious way back to the ROM recording: the Music… window lists **ROM recording (automatic)** first (*Automatic* for tables without a ROM), and its *Use* installs it at once, keeping the chosen music for Restore…. Tables sent back with 0.3.1's *Automatic* offer it too. Tested on the cabinet with beta.2; no changes since.

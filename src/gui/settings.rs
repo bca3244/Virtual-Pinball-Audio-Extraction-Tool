@@ -91,7 +91,14 @@ impl Settings {
             self.level as u8,
             self.lufs
         );
-        let _ = std::fs::write(cache.join("gui.txt"), text);
+        // Whole or not at all: written beside it, then renamed in.
+        let tmp = cache.join("gui.txt.vpae-part");
+        if let Err(e) =
+            std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, cache.join("gui.txt")))
+        {
+            let _ = std::fs::remove_file(&tmp);
+            log::warn!("couldn't save the settings: {e}");
+        }
     }
 
     pub fn finish(&self) -> capture::Finish {

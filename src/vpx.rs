@@ -143,14 +143,26 @@ fn assigned_name(script: &str, key: &str) -> Option<String> {
 fn consts(script: &str) -> HashMap<String, i32> {
     let mut out = HashMap::new();
     for raw in script.lines() {
-        let line = code(raw);
+        let mut line = code(raw).trim_start();
+        for scope in ["private ", "public "] {
+            if starts_ci(line, scope) {
+                line = line[scope.len()..].trim_start();
+            }
+        }
         let Some(rest) = after_ci(line, "const ").filter(|_| starts_ci(line, "const ")) else {
             continue;
         };
         let rest = rest.split('\'').next().unwrap_or("");
         for part in rest.split([',', ':']) {
             if let Some((name, value)) = part.split_once('=') {
-                if let Ok(v) = value.trim().parse::<i32>() {
+                let v = value.trim();
+                let v = match v.get(..2) {
+                    Some(h) if h.eq_ignore_ascii_case("&h") => {
+                        i32::from_str_radix(&v[2..], 16).ok()
+                    }
+                    _ => v.parse::<i32>().ok(),
+                };
+                if let Some(v) = v {
                     out.insert(name.trim().to_ascii_lowercase(), v);
                 }
             }
@@ -186,9 +198,14 @@ fn eval_sum(expr: &str) -> Option<i64> {
             _ => t.parse::<i64>().ok(),
         }
     };
+    // Checked: a script's numbers mustn't overflow (a panic in debug).
     e.split('+')
-        .map(|term| term.split('*').map(num).product::<Option<i64>>())
-        .sum()
+        .map(|term| {
+            term.split('*')
+                .map(num)
+                .try_fold(1i64, |a, n| a.checked_mul(n?))
+        })
+        .try_fold(0i64, |a, t| a.checked_add(t?))
 }
 
 /// DIP switch banks the script sets: `Controller.Dip(0) = (0*1 + 1*2 ...)`.
@@ -505,8 +522,8 @@ fn eval_terms(expr: &str, consts: &HashMap<String, i32>) -> Option<i64> {
         let product = term
             .split('*')
             .map(atom)
-            .try_fold(1i64, |acc, v| v.map(|v| acc * v))?;
-        Some(sign * product)
+            .try_fold(1i64, |acc, v| acc.checked_mul(v?))?;
+        product.checked_mul(sign)
     };
     for c in e.chars() {
         match c {
@@ -517,7 +534,7 @@ fn eval_terms(expr: &str, consts: &HashMap<String, i32>) -> Option<i64> {
                     }
                     continue;
                 }
-                total += flush(&term, sign)?;
+                total = total.checked_add(flush(&term, sign)?)?;
                 term.clear();
                 sign = if c == '-' { -1 } else { 1 };
             }
@@ -528,7 +545,7 @@ fn eval_terms(expr: &str, consts: &HashMap<String, i32>) -> Option<i64> {
         // Nothing, or a dangling operator.
         return None;
     }
-    total += flush(&term, sign)?;
+    total = total.checked_add(flush(&term, sign)?)?;
     Some(total)
 }
 
@@ -646,7 +663,10 @@ pub fn mechs(script: &str) -> Vec<ScriptMech> {
                 rest.trim_start()
                     .trim_start_matches('(')
                     .split(',')
-                    .map(|x| eval_terms(x.trim().trim_end_matches(')'), &consts).map(|v| v as i32))
+                    .map(|x| {
+                        eval_terms(x.trim().trim_end_matches(')'), &consts)
+                            .and_then(|v| i32::try_from(v).ok())
+                    })
                     .collect::<Option<Vec<i32>>>()
             };
             let is_call = |name: &str| {
@@ -684,7 +704,9 @@ pub fn mechs(script: &str) -> Vec<ScriptMech> {
             let Some(v) = eval_terms(value, &consts) else {
                 continue;
             };
-            let v = v as i32;
+            let Ok(v) = i32::try_from(v) else {
+                continue;
+            };
             match prop.trim() {
                 "sol1" => m.0.sol1 = v,
                 "sol2" => m.0.sol2 = v,
@@ -834,6 +856,14 @@ pub fn start_switches(script: &str) -> Vec<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_and_hex_consts() {
+        let c = consts("Private Const swA = 11\nPublic Const swB=&H10\nConst swC = 3\n");
+        assert_eq!((c["swa"], c["swb"], c["swc"]), (11, 16, 3));
+        assert_eq!(eval_sum("9223372036854775807 + 1"), None);
+        assert_eq!(eval_sum("1*2 + &H10"), Some(18));
+    }
 
     #[test]
     fn rom_name_from_controller_gamename() {

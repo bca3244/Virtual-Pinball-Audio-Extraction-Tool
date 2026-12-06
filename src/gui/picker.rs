@@ -1,5 +1,6 @@
 //! The "Music…" window: choosing a table's music by hand.
 
+use crate::applog;
 use crate::view::key;
 use crate::widgets::play_button;
 use crate::App;
@@ -25,8 +26,9 @@ pub struct Picker {
     pub closed: Arc<AtomicBool>,
     /// Audio replaced from this window goes into one Restore batch.
     pub batch: Arc<Mutex<Option<PathBuf>>>,
-    /// Its audio is a music file chosen by hand (now, or before the choice
-    /// was forgotten), not the ROM recording or the best source found.
+    /// Its audio isn't known to be what it finds by itself (a music file
+    /// chosen by hand, now or before the choice was forgotten; audio from
+    /// elsewhere; or none), so the automatic row offers Use.
     pub picked_audio: bool,
 }
 
@@ -48,18 +50,33 @@ pub struct PickState {
 impl App {
     pub(crate) fn open_picker(&mut self, entry: Entry) {
         self.player.stop();
-        let picked_audio = self
+        let opts_now = self.options(false, false);
+        // What the table's music found by itself is, when it isn't its ROM
+        // (a silent ROM's PuP pack, a table without one): the clip cached
+        // under the table says.
+        let auto_what = entry.table.as_deref().and_then(|t| {
+            let cache = state::Cache::open(Some(&self.cache)).ok()?;
+            let k = state::table_key(t);
+            ["mp3", "ogg", "wav"].iter().find_map(|ext| {
+                cache
+                    .clip(&k, opts_now.seconds, &opts_now.finish, ext)
+                    .and_then(|c| state::clip_what(&c))
+            })
+        });
+        // The automatic row is "In use" only for audio this tool installed
+        // as found by itself. A pick, 0.3.1's Automatic (it kept the chosen
+        // file, noted as found by itself, but its what= still names the
+        // file), audio restored or put there by hand, or none: Use offered.
+        let picked_audio = !self
             .rows
             .iter()
             .find(|r| key(&r.entry) == key(&entry))
             .and_then(|r| r.installed.as_ref())
             .is_some_and(|i| {
-                // 0.3.1's Automatic kept the chosen file but noted it as
-                // from the ROM: its what= still names the file.
-                i.source.starts_with("pick:")
-                    || (entry.rom_zip.is_some()
-                        && !i.what.is_empty()
-                        && i.what != record::ROM_RECORDING)
+                !i.source.starts_with("pick:")
+                    && (i.what.is_empty()
+                        || i.what == record::ROM_RECORDING
+                        || auto_what.as_deref() == Some(i.what.as_str()))
             });
         // Previews from earlier windows (the player has let go of them; one
         // still being made fails harmlessly).
@@ -69,7 +86,7 @@ impl App {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
-        let opts = self.options(false, false);
+        let opts = opts_now;
         let ffmpeg = self.ffmpeg();
         let state = Arc::new(Mutex::new(PickState {
             pin: entry.pin.clone(),
@@ -77,7 +94,7 @@ impl App {
         }));
         let (st, e, o) = (state.clone(), entry.clone(), opts.clone());
         std::thread::spawn(move || {
-            let list = record::choices(&e, &o);
+            let list = applog::guarded(|| Ok(record::choices(&e, &o))).unwrap_or_default();
             st.lock().unwrap_or_else(|e| e.into_inner()).choices = Some(list);
         });
         self.picker = Some(Picker {
@@ -301,11 +318,13 @@ impl App {
             let tmp = out.with_extension("work");
             let _ = std::fs::remove_dir_all(&tmp);
             let stop = || closed.load(Ordering::SeqCst);
-            let r = record::take_choice(&e, &o, f.as_deref(), &id, &tmp, &stop).and_then(|found| {
-                if stop() {
-                    anyhow::bail!("closed");
-                }
-                wav::write(&out, &found.pcm).map(|()| found.what)
+            let r = applog::guarded(|| {
+                record::take_choice(&e, &o, f.as_deref(), &id, &tmp, &stop).and_then(|found| {
+                    if stop() {
+                        anyhow::bail!("closed");
+                    }
+                    wav::write(&out, &found.pcm).map(|()| found.what)
+                })
             });
             let _ = std::fs::remove_dir_all(&tmp);
             let mut s = st.lock().unwrap_or_else(|e| e.into_inner());
@@ -339,21 +358,23 @@ impl App {
         let rescan = self.pending_rescan.clone();
         st.lock().unwrap_or_else(|e| e.into_inner()).working = Some("Installing it…".into());
         std::thread::spawn(move || {
-            let r = state::Cache::open(Some(&cache_dir)).and_then(|cache| {
-                let runner = record::Runner {
-                    cache: &cache,
-                    opts: &o,
-                    dll: None,
-                    ffmpeg: f,
-                    parallel: 1,
-                    cancel: None,
-                    on_progress: None,
-                    batch: Mutex::new(batch.lock().unwrap_or_else(|e| e.into_inner()).clone()),
-                };
-                let r = runner.use_choice(&e, &id);
-                *batch.lock().unwrap_or_else(|e| e.into_inner()) =
-                    runner.batch.into_inner().unwrap_or_else(|e| e.into_inner());
-                r
+            let r = applog::guarded(|| {
+                state::Cache::open(Some(&cache_dir)).and_then(|cache| {
+                    let runner = record::Runner {
+                        cache: &cache,
+                        opts: &o,
+                        dll: None,
+                        ffmpeg: f,
+                        parallel: 1,
+                        cancel: None,
+                        on_progress: None,
+                        batch: Mutex::new(batch.lock().unwrap_or_else(|e| e.into_inner()).clone()),
+                    };
+                    let r = runner.use_choice(&e, &id);
+                    *batch.lock().unwrap_or_else(|e| e.into_inner()) =
+                        runner.batch.into_inner().unwrap_or_else(|e| e.into_inner());
+                    r
+                })
             });
             let mut s = st.lock().unwrap_or_else(|e| e.into_inner());
             s.working = None;
@@ -376,6 +397,12 @@ impl App {
     /// table recorded again at once (its audio kept for Restore).
     fn picker_automatic(&mut self) {
         let Some(pk) = &self.picker else { return };
+        let old_pin = pk
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pin
+            .clone();
         let r = pk
             .entry
             .emu
@@ -394,6 +421,9 @@ impl App {
                     pk.entry.game.display
                 );
                 self.go_automatic = Some(key(&pk.entry));
+                self.unpinned = old_pin
+                    .zip(pk.entry.emu.media_dir.clone())
+                    .map(|(pin, media)| (key(&pk.entry), media, pk.entry.game.name.clone(), pin));
                 self.player.stop();
                 if let Some(pk) = self.picker.take() {
                     pk.closed.store(true, Ordering::SeqCst);
