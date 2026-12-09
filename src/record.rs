@@ -761,6 +761,21 @@ pub fn worker_main(a: &WorkerArgs) -> i32 {
         a.seconds,
         &a.finish,
     ) {
+        Some(clip)
+            if run.end == pinmame::RunEnd::Cut
+                && cut_short(clip.len(), run.channels, run.rate, a.seconds) =>
+        {
+            // Fell behind real time before the clip was whole: a short clip
+            // here says nothing about the music, so it is neither kept nor
+            // taken for a start jingle (which would be remembered as "no
+            // music"). A later run tries again.
+            let secs = clip.len() as f64 / run.channels.max(1) as f64 / run.rate.max(1) as f64;
+            println!(
+                "{}: ran too slowly to finish ({secs:.1} s of music, {recorded:.1} s recorded); not remembered",
+                a.rom
+            );
+            EXIT_FAILED
+        }
         Some(clip) => {
             let pcm = wav::Pcm {
                 samples: clip,
@@ -800,6 +815,13 @@ pub fn worker_main(a: &WorkerArgs) -> i32 {
 
 /// Ends this process at once with `code`, without unloading libpinmame
 /// (whose game thread may still be running, or hung).
+/// Whether a clip of `len` interleaved samples is short of the `seconds`
+/// asked for (a second of slack for where the music span ends).
+fn cut_short(len: usize, channels: u32, rate: u32, seconds: u32) -> bool {
+    let secs = len as f64 / channels.max(1) as f64 / rate.max(1) as f64;
+    secs + 1.0 < capture::clamp_seconds(seconds) as f64
+}
+
 pub fn terminate(code: i32) -> ! {
     let _ = std::io::stdout().flush();
     #[cfg(windows)]
@@ -1843,6 +1865,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn cut_clip_short_of_the_length_asked_for() {
+        // 2 channels at 1000 Hz: 2000 samples a second.
+        assert!(cut_short(8 * 2000, 2, 1000, 60));
+        assert!(!cut_short(60 * 2000, 2, 1000, 60));
+        assert!(!cut_short(59 * 2000 + 1000, 2, 1000, 60));
+    }
     use rusqlite::Connection;
 
     fn opts(roms: &Path) -> Options {

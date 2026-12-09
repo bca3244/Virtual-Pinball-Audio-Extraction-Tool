@@ -1,13 +1,12 @@
 name: Release
 
 # Publishes the Windows exes as a GitHub release, either:
-# - automatically, when a push to the main or feature branch carries a
-#   Cargo.toml version that has no release yet (v<version>, a pre-release
+# - automatically, when a push to main carries a Cargo.toml version that has no release yet (v<version>, a pre-release
 #   when it has a "-", notes from CHANGELOG.md), or
 # - when a tag like v0.1.0 is pushed (or a release is made on GitHub).
 on:
   push:
-    branches: [main, feat/rom-choice]
+    branches: [main]
     tags: ["v*"]
 
 permissions:
@@ -23,9 +22,11 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if ("${{ github.ref_type }}" -eq "tag") {
-            "tag=${{ github.ref_name }}" | Out-File -Append $env:GITHUB_OUTPUT
+          if ($env:REF_TYPE -eq "tag") {
+            "tag=$env:REF_NAME" | Out-File -Append $env:GITHUB_OUTPUT
             "go=true" | Out-File -Append $env:GITHUB_OUTPUT
             exit 0
           }
@@ -65,14 +66,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
           $tag = $env:TAG
           $files = @($env:ZIP, "target/release/vp-audio-extract-gui.exe", "target/release/vp-audio-extract.exe")
-          # A release made on GitHub first (which creates the tag) gets the files added.
-          gh release view $tag *> $null
+          # A release made on GitHub first (which creates the tag) gets the
+          # files added, but files already published are never replaced: a
+          # re-pushed tag must not swap the exes people have downloaded.
+          $assets = gh release view $tag --json assets --jq '.assets | length' 2>$null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag @files --clobber
-            exit 0
+            if ([int]$assets -gt 0) {
+              Write-Error "$tag already has $assets file(s); not replacing them"
+              exit 1
+            }
+            gh release upload $tag @files
+            exit $LASTEXITCODE
           }
           $pre = if ($tag.Contains("-")) { "--prerelease" } else { $null }
           # Notes: this version's section of CHANGELOG.md, if it has one.
@@ -87,7 +95,7 @@ jobs:
           }
           if (-not $notes.Trim()) { $notes = "Release $tag." }
           $notes | Out-File -Encoding utf8 notes.md
-          if ("${{ github.ref_type }}" -eq "tag") {
+          if ($env:REF_TYPE -eq "tag") {
             gh release create $tag @files --title $tag --notes-file notes.md --verify-tag $pre
           } else {
             gh release create $tag @files --title $tag --notes-file notes.md --target $env:GITHUB_SHA $pre
