@@ -2,6 +2,13 @@
 
 Releases are published automatically when the version in `Cargo.toml` changes.
 
+## 0.3.4
+
+Fixes from a security and bug audit.
+- **A recording that falls behind isn't a verdict**: when the PC is too busy for PinMAME to keep up and a recording ends before the clip is whole, it now counts as failed and is tried again next run. Before, a short piece was taken for a start jingle and the ROM remembered as "no music", or a cut-short clip was installed.
+- **ffmpeg reads only local audio and video files**: a table, PuP pack or music file that is really a playlist (HLS and the like) is refused, so a crafted file can't make ffmpeg open other paths such as a network share. An ffmpeg too old for these options is still used, as before (the log says so).
+- **Releases**: published files are never replaced by a re-pushed tag, and releases come only from main.
+
 ## 0.3.3
 
 Fixes from a full code review (Fable). Nothing here changes what music a table gets in normal use; it closes gaps where a crash, a timeout or an odd file could leave the wrong result behind.

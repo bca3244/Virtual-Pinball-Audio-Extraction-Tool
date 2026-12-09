@@ -1326,7 +1326,13 @@ fn decode(
                 }
                 (None, ext) => {
                     let ff = ffmpeg.context("needs ffmpeg to read it")?;
-                    let p = tmp.join(format!("embedded.{}", ext.as_deref().unwrap_or("bin")));
+                    // Only a known audio extension names the temp file, so
+                    // ffmpeg isn't steered to a playlist demuxer (m3u8 etc.).
+                    let ext = ext
+                        .as_deref()
+                        .filter(|e| AUDIO_EXT.iter().any(|a| e.eq_ignore_ascii_case(a)))
+                        .unwrap_or("bin");
+                    let p = tmp.join(format!("embedded.{ext}"));
                     std::fs::write(&p, &data)?;
                     with_ffmpeg(ff, &p, tmp, cancelled)
                 }
@@ -1357,6 +1363,7 @@ fn with_ffmpeg(
     let _ = std::fs::remove_file(&out);
     let mut cmd = Command::new(ff);
     cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
+        .args(crate::encode::input_limits(ff))
         .args(["-t", &DECODE_SECONDS.to_string(), "-i"])
         .arg(input)
         .args(["-vn", "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le"])

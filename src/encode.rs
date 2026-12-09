@@ -126,6 +126,146 @@ fn finish(part: &Path, target: &Path) -> Result<PathBuf> {
     Ok(target.to_path_buf())
 }
 
+/// Demuxers ffmpeg may use on input: the audio and music-video formats
+/// this tool reads. Leaves out playlists (hls, concat) and the like, which
+/// a crafted file could use to make ffmpeg open other paths, such as a
+/// `\\host\share` UNC path (and so send the user's NTLM hash).
+const INPUT_FORMATS: &str = "wav,w64,mp3,ogg,flac,aac,mov,matroska,avi,flv,asf,mpegts,mpeg";
+
+/// Options to put before `-i`: only local files, only [`INPUT_FORMATS`].
+/// Empty for an ffmpeg too old to know them (checked once per ffmpeg),
+/// which would otherwise refuse every file. When the check itself can't
+/// run (ffmpeg won't start, or hangs), the options are used and it is
+/// tried again next time.
+pub fn input_limits(ff: &Path) -> Vec<String> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static KNOWN: OnceLock<Mutex<HashMap<PathBuf, bool>>> = OnceLock::new();
+    let known = KNOWN.get_or_init(Default::default);
+    let cached = known
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(ff)
+        .copied();
+    let ok = cached.unwrap_or_else(|| match limits_supported(ff) {
+        Some(ok) => {
+            if !ok {
+                log::warn!(
+                    "{} doesn't take -protocol_whitelist/-format_whitelist; reading files without them",
+                    ff.display()
+                );
+            }
+            known
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(ff.to_path_buf(), ok);
+            ok
+        }
+        None => true,
+    });
+    if ok {
+        [
+            "-protocol_whitelist",
+            "file",
+            "-format_whitelist",
+            INPUT_FORMATS,
+        ]
+        .map(String::from)
+        .to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+/// Whether `ff` accepts the options of [`input_limits`]: ffmpeg rejects
+/// an option it doesn't know before acting on `-version`. None when that
+/// can't be told (it won't start, or doesn't answer in 15 s).
+fn limits_supported(ff: &Path) -> Option<bool> {
+    let mut cmd = Command::new(ff);
+    cmd.args(["-hide_banner", "-loglevel", "error"])
+        .args(["-protocol_whitelist", "file", "-format_whitelist", "wav"])
+        .arg("-version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn().ok()?;
+    crate::record::kill_with_us(&child);
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => return Some(st.success()),
+            Ok(None) if started.elapsed() < Duration::from_secs(15) => {
+                std::thread::sleep(Duration::from_millis(50))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod limits_tests {
+    use super::*;
+
+    /// Only where an ffmpeg is on PATH (not on CI): the options are taken,
+    /// and a playlist is refused while ordinary audio still reads.
+    #[test]
+    fn ffmpeg_takes_the_limits_and_refuses_playlists() {
+        let Some(ff) = std::env::var_os("PATH").and_then(|p| {
+            std::env::split_paths(&p)
+                .map(|d| {
+                    d.join(if cfg!(windows) {
+                        "ffmpeg.exe"
+                    } else {
+                        "ffmpeg"
+                    })
+                })
+                .find(|f| f.is_file())
+        }) else {
+            return;
+        };
+        assert_eq!(limits_supported(&ff), Some(true));
+        let dir = tempfile::tempdir().unwrap();
+        let wav_path = dir.path().join("seg.wav");
+        let pcm = crate::wav::Pcm {
+            samples: vec![0; 44_100 * 2],
+            channels: 2,
+            rate: 44_100,
+        };
+        crate::wav::write(&wav_path, &pcm).unwrap();
+        let list = dir.path().join("list.m3u8");
+        std::fs::write(
+            &list,
+            format!(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n{}\n#EXT-X-ENDLIST\n",
+                wav_path.display()
+            ),
+        )
+        .unwrap();
+        let reads = |input: &Path| {
+            Command::new(&ff)
+                .args(["-hide_banner", "-loglevel", "quiet", "-nostdin", "-y"])
+                .args(input_limits(&ff))
+                .arg("-i")
+                .arg(input)
+                .args(["-f", "null", "-"])
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(reads(&wav_path));
+        assert!(!reads(&list));
+    }
+}
+
 fn with_ffmpeg(ff: &Path, wav_in: &Path, out: &Path, format: Format) -> Result<()> {
     let codec: &[&str] = match format {
         Format::Mp3 => &["-codec:a", "libmp3lame", "-b:a", "192k"],
@@ -133,7 +273,9 @@ fn with_ffmpeg(ff: &Path, wav_in: &Path, out: &Path, format: Format) -> Result<(
         Format::Wav => &[],
     };
     let mut cmd = Command::new(ff);
-    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
+    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
+        .args(input_limits(ff))
+        .arg("-i")
         .arg(wav_in)
         .args(codec)
         .arg(out);
