@@ -763,7 +763,13 @@ pub fn worker_main(a: &WorkerArgs) -> i32 {
     ) {
         Some(clip)
             if run.end == pinmame::RunEnd::Cut
-                && cut_short(clip.len(), run.channels, run.rate, a.seconds) =>
+                && cut_short(clip.len(), run.channels, run.rate, a.seconds)
+                && capture::music_cut_off(
+                    &run.samples,
+                    run.channels,
+                    run.rate,
+                    run.start_sample,
+                ) =>
         {
             // Fell behind real time before the clip was whole: a short clip
             // here says nothing about the music, so it is neither kept nor
@@ -813,8 +819,6 @@ pub fn worker_main(a: &WorkerArgs) -> i32 {
     }
 }
 
-/// Ends this process at once with `code`, without unloading libpinmame
-/// (whose game thread may still be running, or hung).
 /// Whether a clip of `len` interleaved samples is short of the `seconds`
 /// asked for (a second of slack for where the music span ends).
 fn cut_short(len: usize, channels: u32, rate: u32, seconds: u32) -> bool {
@@ -822,6 +826,8 @@ fn cut_short(len: usize, channels: u32, rate: u32, seconds: u32) -> bool {
     secs + 1.0 < capture::clamp_seconds(seconds) as f64
 }
 
+/// Ends this process at once with `code`, without unloading libpinmame
+/// (whose game thread may still be running, or hung).
 pub fn terminate(code: i32) -> ! {
     let _ = std::io::stdout().flush();
     #[cfg(windows)]

@@ -526,6 +526,15 @@ pub fn clip(
     Some(finish_clip(&cut, channels, rate, finish))
 }
 
+/// Whether the music was still playing when the recording ended (no 3 s
+/// of quiet after it), so that a clip of it was cut off by the recording,
+/// not ended by the music. `start_sample` is as for [`Loudness::new`].
+pub fn music_cut_off(samples: &[i16], channels: u32, rate: u32, start_sample: Option<u64>) -> bool {
+    let mut loud = Loudness::new(channels, rate, start_sample);
+    loud.update(samples);
+    music_span(&loud).is_some_and(|(_, last)| last + 30 >= loud.rms.len())
+}
+
 /// Without the sound board's constant offset (older WPC boards sit at a
 /// level well off zero even when quiet), which would eat the headroom.
 fn remove_dc(cut: &mut [i16], channels: usize) {
