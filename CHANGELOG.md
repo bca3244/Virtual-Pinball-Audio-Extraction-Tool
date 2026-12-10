@@ -2,6 +2,11 @@
 
 Releases are published automatically when the version in `Cargo.toml` changes.
 
+## 0.3.6
+
+Dependency updates (from Dependabot); no intended change in behaviour.
+- egui/eframe 0.37 → 0.38 (the window), windows 0.62 → 0.101 (Windows APIs), cfb 0.16 → 0.17 (reading .vpx tables), anyhow and clap patch releases, and the rest of the lock file refreshed (drops four yanked crates: serde 1.0.229 and friends, pin-project-lite 0.2.18).
+
 ## 0.3.5
 
 No change to the app itself; how it is built and published.

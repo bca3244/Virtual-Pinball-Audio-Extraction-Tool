@@ -1,7 +1,7 @@
 [package]
 name = "vp-audio-extract"
 description = "Records each Visual Pinball table's game music from its PinMAME ROM and installs it as PinUP Popper Audio media."
-version = "0.3.5"
+version = "0.3.6"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
@@ -21,12 +21,12 @@ name = "vp-audio-extract-gui"
 path = "src/gui/main.rs"
 
 [dependencies]
-anyhow = "1.0.104"
-cfb = "0.16.0"
+anyhow = "1.0.105"
+cfb = "0.17.0"
 ebur128 = "0.1.11"
-clap = { version = "4.6.9", features = ["derive"] }
-eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
-egui_extras = "0.37"
+clap = { version = "4.6.10", features = ["derive"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
+egui_extras = "0.38"
 libloading = "0.9.1"
 log = "0.4.35"
 rfd = "0.17.2"
@@ -36,7 +36,7 @@ simplelog = "0.12.2"
 
 [target.'cfg(windows)'.dependencies]
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "mp3", "vorbis", "wav", "flac"] }
-windows = { version = "0.62.2", features = [
+windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
