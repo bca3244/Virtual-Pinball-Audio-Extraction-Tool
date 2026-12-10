@@ -124,7 +124,9 @@ impl Common {
     }
 }
 
-fn init_logging(verbose: bool, file: Option<PathBuf>) {
+/// `to_stderr`: the terminal log goes to stderr only (a command whose
+/// stdout is its result).
+fn init_logging(verbose: bool, file: Option<PathBuf>, to_stderr: bool) {
     use simplelog::*;
     let level = if verbose {
         LevelFilter::Debug
@@ -138,7 +140,11 @@ fn init_logging(verbose: bool, file: Option<PathBuf>) {
     let mut loggers: Vec<Box<dyn SharedLogger>> = vec![TermLogger::new(
         level,
         config,
-        TerminalMode::Mixed,
+        if to_stderr {
+            TerminalMode::Stderr
+        } else {
+            TerminalMode::Mixed
+        },
         ColorChoice::Auto,
     )];
     if let Some(f) = file.and_then(|p| {
@@ -164,7 +170,11 @@ fn main() {
     let log_file = state::Cache::open(cache_dir.as_deref())
         .ok()
         .map(|c| c.dir.join("vp-audio-extract.log"));
-    init_logging(cli.verbose, log_file);
+    init_logging(
+        cli.verbose,
+        log_file,
+        matches!(cli.command, Cmd::FetchPinmame),
+    );
     if let Err(e) = run(cli) {
         log::error!("{e:#}");
         std::process::exit(1);
@@ -204,7 +214,7 @@ fn run(cli: Cli) -> Result<()> {
     }
     if let Cmd::FetchPinmame = cli.command {
         let cache = state::Cache::open(cli.cache.as_deref()).context("opening the cache folder")?;
-        let dll = pinmame_download::ensure(&cache.dir)?;
+        let dll = pinmame_download::ensure(&cache.dir, None)?;
         println!("{}", dll.display());
         return Ok(());
     }
@@ -257,7 +267,7 @@ fn run(cli: Cli) -> Result<()> {
                 matches!(e.status, record::Status::Todo) && !e.from_table() && e.pin.is_none()
             });
             if dll.is_none() && roms_to_record && pinmame_dll.is_none() && !no_download {
-                match pinmame_download::ensure(&cache.dir) {
+                match pinmame_download::ensure(&cache.dir, None) {
                     Ok(d) => dll = Some(d),
                     Err(e) => log::error!("{e:#}"),
                 }
@@ -265,7 +275,7 @@ fn run(cli: Cli) -> Result<()> {
             match &dll {
                 Some(d) => log::info!("libpinmame: {}", d.display()),
                 None if roms_to_record => bail!(
-                    "couldn't find libpinmame. VPX 10.8.1+ ships it as plugins\\pinmame\\pinmame64.dll; otherwise pass --pinmame-dll <path to libpinmame-*.dll>"
+                    "couldn't find libpinmame. VPX 10.8.1+ ships it as plugins\\pinmame\\pinmame64.dll; otherwise run `vp-audio-extract fetch-pinmame` to download the official build (see any error above), or pass --pinmame-dll <path to libpinmame-*.dll>"
                 ),
                 None => {}
             }

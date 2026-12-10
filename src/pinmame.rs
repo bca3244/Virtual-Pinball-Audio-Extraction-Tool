@@ -506,14 +506,34 @@ fn find_alias_file(dll: &Path, rom_dirs: &[PathBuf]) -> Option<PathBuf> {
 
 #[cfg(windows)]
 fn load(dll: &Path) -> Result<Library> {
-    // LOAD_WITH_ALTERED_SEARCH_PATH: DLLs it depends on are found in its own
-    // folder. Needs an absolute path.
+    use libloading::os::windows::Library as WinLib;
+    // DLLs it depends on are looked for only in its own folder and System32
+    // (the VC++ runtime), never the current folder or PATH. Needs an
+    // absolute path.
+    const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
+    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+    // The older search (its folder, System32, Windows, current folder,
+    // PATH), only if that fails: a build that needs a DLL from elsewhere.
     const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
     let abs = std::path::absolute(dll)?;
-    let lib = unsafe {
-        libloading::os::windows::Library::load_with_flags(&abs, LOAD_WITH_ALTERED_SEARCH_PATH)
-    }
-    .with_context(|| format!("loading {}", abs.display()))?;
+    let strict = unsafe {
+        WinLib::load_with_flags(&abs, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)
+    };
+    let lib = match strict {
+        Ok(l) => l,
+        Err(e) => {
+            println!(
+                "loading {} with its own folder and System32 only failed ({e}); trying the wider DLL search",
+                abs.display()
+            );
+            unsafe { WinLib::load_with_flags(&abs, LOAD_WITH_ALTERED_SEARCH_PATH) }.with_context(|| {
+                format!(
+                    "loading {} (it needs the Microsoft Visual C++ x64 runtime installed)",
+                    abs.display()
+                )
+            })?
+        }
+    };
     Ok(lib.into())
 }
 

@@ -367,13 +367,14 @@ impl App {
                     matches!(e.status, Status::Todo) && !e.from_table() && e.pin.is_none()
                 });
                 if dll.is_none() && roms_to_record && settings.dll.is_none() {
-                    match vp_audio_extract::pinmame_download::ensure(&cache_dir) {
+                    match vp_audio_extract::pinmame_download::ensure(&cache_dir, Some(&*c)) {
                         Ok(d) => dll = Some(d),
                         Err(e) => log::error!("{e:#}"),
                     }
                 }
                 match &dll {
                     Some(d) => log::info!("libpinmame: {}", d.display()),
+                    None if roms_to_record && settings.dll.is_some() => anyhow::bail!("the libpinmame chosen in Settings… can't be found"),
                     None if roms_to_record => anyhow::bail!("libpinmame not found and the official build couldn't be downloaded (see the log): choose one in Settings… (VPX 10.8.1+ ships it as plugins\\pinmame\\pinmame64.dll)"),
                     None => {}
                 }
@@ -901,7 +902,7 @@ impl App {
                 path_label(
                     ui,
                     self.dll_found.as_deref().or(self.settings.dll.as_deref()),
-                    "not found",
+                    "not found yet",
                 );
                 if self.settings.dll.is_none() {
                     ui.weak(if self.dll_found.is_some() {
