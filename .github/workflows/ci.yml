@@ -26,6 +26,18 @@ jobs:
         run: cargo test --locked
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
+      # The libpinmame fallback: the pinned official PinMAME build still
+      # downloads, matches its SHA-256 and unpacks to a DLL.
+      - name: Fallback libpinmame download
+        shell: pwsh
+        run: |
+          # stdout is the DLL's path only (the log goes to stderr).
+          $out = @(& target/release/vp-audio-extract.exe --cache "$env:RUNNER_TEMP/vpae" fetch-pinmame)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($out.Count -ne 1) { Write-Error "expected one line on stdout, got: $out"; exit 1 }
+          $dll = $out[0]
+          if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) { Write-Error "no DLL at '$dll'"; exit 1 }
+          Get-ChildItem (Split-Path $dll) | Format-Table Name, Length
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vp-audio-extract-windows-x64

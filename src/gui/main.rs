@@ -361,13 +361,23 @@ impl App {
                     .collect();
                 let emus = db.emulators()?;
                 drop(db);
-                let dll = record::find_pinmame(settings.dll.as_deref(), &emus, None);
+                let mut dll =
+                    record::find_pinmame(settings.dll.as_deref(), &emus, None, Some(&cache_dir));
                 let roms_to_record = entries.iter().any(|e| {
                     matches!(e.status, Status::Todo) && !e.from_table() && e.pin.is_none()
                 });
+                if dll.is_none() && roms_to_record && settings.dll.is_none() {
+                    match vp_audio_extract::pinmame_download::ensure(&cache_dir, Some(&*c)) {
+                        Ok(d) => dll = Some(d),
+                        // Cancelled: the run banner says so.
+                        Err(_) if c.load(Ordering::SeqCst) => return Ok(String::new()),
+                        Err(e) => log::error!("{e:#}"),
+                    }
+                }
                 match &dll {
                     Some(d) => log::info!("libpinmame: {}", d.display()),
-                    None if roms_to_record => anyhow::bail!("libpinmame not found: choose it with \"libpinmame…\" (VPX 10.8.1+ ships it as plugins\\pinmame\\pinmame64.dll)"),
+                    None if roms_to_record && settings.dll.is_some() => anyhow::bail!("the libpinmame chosen in Settings… can't be found"),
+                    None if roms_to_record => anyhow::bail!("libpinmame not found and the official build couldn't be downloaded (see the log): choose one in Settings… (VPX 10.8.1+ ships it as plugins\\pinmame\\pinmame64.dll)"),
                     None => {}
                 }
                 let ffmpeg = find_ffmpeg(settings.ffmpeg.as_deref(), Some(&popper_dir));
@@ -764,7 +774,12 @@ impl App {
 
     /// Finds libpinmame again (after a scan, or when it's chosen).
     fn find_dll(&mut self) {
-        self.dll_found = record::find_pinmame(self.settings.dll.as_deref(), &self.emus, None);
+        self.dll_found = record::find_pinmame(
+            self.settings.dll.as_deref(),
+            &self.emus,
+            None,
+            Some(&self.cache),
+        );
     }
 
     /// Whether any table would be recorded from its ROM (libpinmame is
@@ -789,11 +804,8 @@ impl App {
                 );
             }
         }
-        if self.dll_found.is_none() {
-            return Some(
-                "libpinmame not found. VPX 10.8.1+ ships it as plugins\\pinmame\\pinmame64.dll; otherwise choose a libpinmame build in Settings….".into(),
-            );
-        }
+        // When none is found by itself, the official build is downloaded as
+        // a recording starts (see pinmame_download).
         None
     }
 
@@ -853,8 +865,12 @@ impl App {
             ));
             if self.needs_dll() {
                 if let Some(p) = self.dll_problem() {
-                    ui.colored_label(egui::Color32::from_rgb(220, 80, 70), "libpinmame not found")
+                    ui.colored_label(egui::Color32::from_rgb(220, 80, 70), "libpinmame problem")
                         .on_hover_text(p);
+                } else if self.dll_found.is_none() {
+                    ui.weak("libpinmame: downloaded when recording starts").on_hover_text(
+                        "Visual Pinball's libpinmame wasn't found, so the official PinMAME build (53 MB) is downloaded from GitHub into data\\pinmame when a recording starts.",
+                    );
                 }
             }
         });
@@ -888,10 +904,14 @@ impl App {
                 path_label(
                     ui,
                     self.dll_found.as_deref().or(self.settings.dll.as_deref()),
-                    "not found",
+                    "not found yet",
                 );
                 if self.settings.dll.is_none() {
-                    ui.weak("(found by itself)");
+                    ui.weak(if self.dll_found.is_some() {
+                        "(found by itself)"
+                    } else {
+                        "(the official PinMAME build is downloaded when recording starts)"
+                    });
                 }
                 if ui
                     .add_enabled(!busy, egui::Button::new("Choose…"))
