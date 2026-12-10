@@ -1081,8 +1081,8 @@ impl App {
             changed |= ui
                 .checkbox(&mut self.settings.update_check, "Check for a new version at startup")
                 .on_hover_text(
-                    "Asks GitHub once per start whether a newer release is out, and shows a \
-                     link if so (at most once a day). Nothing is downloaded or installed. \
+                    "At startup, asks GitHub (at most once a day) whether a newer release is \
+                     out, and shows a link if so. Nothing is downloaded or installed. \
                      Takes effect from the next start.",
                 )
                 .changed();

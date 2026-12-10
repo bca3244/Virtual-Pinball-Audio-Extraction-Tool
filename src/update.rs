@@ -88,42 +88,53 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// The last answer kept in `data`, if it's under a day old.
-fn cached(data: &Path, now: u64) -> Option<Option<Version>> {
+/// The answer kept in `data`: when it was asked, and the latest version.
+fn stored(data: &Path) -> Option<(u64, Option<Version>)> {
     let text = std::fs::read_to_string(data.join(STAMP)).ok()?;
     let (at, v) = text.split_once('\n')?;
     let at: u64 = at.trim().parse().ok()?;
+    let v = match v.trim() {
+        "" => None,
+        v => Some(Version::parse(v).ok()?),
+    };
+    Some((at, v))
+}
+
+/// The last answer kept in `data`, if it's under a day old.
+fn cached(data: &Path, now: u64) -> Option<Option<Version>> {
+    let (at, v) = stored(data)?;
     // A clock set back counts as stale too.
     if at > now || now - at >= EVERY.as_secs() {
         return None;
     }
-    match v.trim() {
-        "" => Some(None),
-        v => Version::parse(v).ok().map(Some),
+    Some(v)
+}
+
+fn store(data: &Path, at: u64, v: Option<&Version>) {
+    let text = format!("{at}\n{}\n", v.map(|v| v.to_string()).unwrap_or_default());
+    if let Err(e) = std::fs::write(data.join(STAMP), text) {
+        log::debug!("update check: couldn't save the answer: {e}");
     }
 }
 
 /// [`check`], or the answer kept from one under a day ago.
 fn check_cached(data: Option<&Path>) -> Result<Option<Update>> {
     let running = current();
-    if let Some(latest) = data.and_then(|d| cached(d, now())) {
+    let Some(d) = data else {
+        return check();
+    };
+    let now = now();
+    if let Some(latest) = cached(d, now) {
         return Ok(latest.and_then(|v| offer(&running, v)));
     }
-    let latest = latest();
-    if let Some(d) = data {
-        // A failed check is kept too (as "nothing newer"): offline PCs
-        // don't ask again on every start.
-        let v = latest.as_ref().ok().and_then(|v| v.as_ref());
-        let text = format!(
-            "{}\n{}\n",
-            now(),
-            v.map(|v| v.to_string()).unwrap_or_default()
-        );
-        if let Err(e) = std::fs::write(d.join(STAMP), text) {
-            log::debug!("update check: couldn't save the answer: {e}");
-        }
-    }
-    Ok(latest?.and_then(|v| offer(&running, v)))
+    // Stamped before asking, keeping the version last seen: a check that
+    // fails, or that outlives a short CLI run (no answer within its 2 s),
+    // isn't tried again for a day, and a known newer version stays known.
+    let previous = stored(d).and_then(|(_, v)| v);
+    store(d, now, previous.as_ref());
+    let latest = latest()?;
+    store(d, now, latest.as_ref());
+    Ok(latest.and_then(|v| offer(&running, v)))
 }
 
 /// Asks GitHub now (blocks for up to about 10 s).
@@ -297,6 +308,15 @@ mod tests {
         assert_eq!(cached(p, 1001), Some(None));
         std::fs::write(p.join(STAMP), "junk").unwrap();
         assert_eq!(cached(p, 1001), None);
+    }
+
+    #[test]
+    fn store_round_trips() {
+        let d = tempfile::tempdir().unwrap();
+        store(d.path(), 5, Some(&v("0.4.0")));
+        assert_eq!(stored(d.path()), Some((5, Some(v("0.4.0")))));
+        store(d.path(), 6, None);
+        assert_eq!(stored(d.path()), Some((6, None)));
     }
 
     #[test]

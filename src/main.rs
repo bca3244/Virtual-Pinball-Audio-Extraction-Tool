@@ -170,10 +170,8 @@ fn init_logging(verbose: bool, file: Option<PathBuf>, to_stderr: bool) {
 fn main() {
     vp_audio_extract::run_worker_if_requested();
     let cli = Cli::parse();
-    let cache_dir = cli.cache.clone();
-    let log_file = state::Cache::open(cache_dir.as_deref())
-        .ok()
-        .map(|c| c.dir.join("vp-audio-extract.log"));
+    let data_dir = state::Cache::open(cli.cache.as_deref()).ok().map(|c| c.dir);
+    let log_file = data_dir.as_ref().map(|d| d.join("vp-audio-extract.log"));
     init_logging(
         cli.verbose,
         log_file,
@@ -181,8 +179,7 @@ fn main() {
     );
     // Asked alongside the work, told at the end (never waited for long).
     let check = (!cli.no_update_check && !update::disabled_by_env()).then(|| {
-        let data = state::Cache::open(cache_dir.as_deref()).ok().map(|c| c.dir);
-        update::spawn(data, || {})
+        update::spawn(data_dir, || {})
     });
     let result = run(cli);
     if let Some(rx) = check {
