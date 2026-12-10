@@ -49,6 +49,7 @@ pub fn ensure(data_dir: &Path, cancel: Option<&AtomicBool>) -> Result<PathBuf> {
     }
     let parent = data_dir.join("pinmame");
     std::fs::create_dir_all(&parent).with_context(|| format!("creating {}", parent.display()))?;
+    sweep_leftovers(&parent);
     log::info!("libpinmame not found: downloading the official PinMAME {TAG} build ({URL})");
     // Names of this process's own, so two downloads at once (the window and
     // the command line) can't write into each other's files.
@@ -70,15 +71,52 @@ pub fn ensure(data_dir: &Path, cancel: Option<&AtomicBool>) -> Result<PathBuf> {
     }
     let dest = dir(data_dir);
     if let Err(e) = std::fs::rename(&scratch, &dest) {
-        let _ = std::fs::remove_dir_all(&scratch);
         // Another download got there first: use that one.
-        return installed(data_dir)
-            .with_context(|| format!("moving {} to {}: {e}", scratch.display(), dest.display()));
+        if let Some(p) = installed(data_dir) {
+            let _ = std::fs::remove_dir_all(&scratch);
+            return Ok(p);
+        }
+        // A folder left without its DLL (deleted, quarantined): replace it.
+        let _ = std::fs::remove_dir_all(&dest);
+        if let Err(e2) = std::fs::rename(&scratch, &dest) {
+            let _ = std::fs::remove_dir_all(&scratch);
+            return Err(e2).with_context(|| {
+                format!(
+                    "moving {} to {} (first try: {e})",
+                    scratch.display(),
+                    dest.display()
+                )
+            });
+        }
     }
     let dll = installed(data_dir)
         .with_context(|| format!("the PinMAME {TAG} download has no libpinmame DLL in it"))?;
     log::info!("libpinmame: downloaded to {}", dll.display());
     Ok(dll)
+}
+
+/// Removes downloads and unpacks a killed process left behind (a day old,
+/// so never one that is still running).
+fn sweep_leftovers(parent: &Path) {
+    let Ok(rd) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !(name.ends_with(".part") || name.ends_with(".partial")) {
+            continue;
+        }
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > Duration::from_secs(24 * 60 * 60));
+        if old {
+            let p = e.path();
+            let _ = std::fs::remove_file(&p).or_else(|_| std::fs::remove_dir_all(&p));
+        }
+    }
 }
 
 /// Downloads the zip into `zip_path`, checks its hash, and unpacks it into

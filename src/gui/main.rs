@@ -369,6 +369,8 @@ impl App {
                 if dll.is_none() && roms_to_record && settings.dll.is_none() {
                     match vp_audio_extract::pinmame_download::ensure(&cache_dir, Some(&*c)) {
                         Ok(d) => dll = Some(d),
+                        // Cancelled: the run banner says so.
+                        Err(_) if c.load(Ordering::SeqCst) => return Ok(String::new()),
                         Err(e) => log::error!("{e:#}"),
                     }
                 }
