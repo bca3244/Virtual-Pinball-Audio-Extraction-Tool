@@ -75,8 +75,8 @@ jobs:
           $sums = foreach ($f in @("$name.zip", "target/release/vp-audio-extract-gui.exe", "target/release/vp-audio-extract.exe")) {
             "{0}  {1}" -f (Get-FileHash -Algorithm SHA256 $f).Hash.ToLowerInvariant(), (Split-Path -Leaf $f)
           }
-          $sums -join "`n" | Set-Content -NoNewline -Encoding ascii SHA256SUMS.txt
-          Add-Content -Encoding ascii SHA256SUMS.txt ""
+          # LF line endings (shasum -c on macOS rejects CRLF).
+          (($sums -join "`n") + "`n") | Set-Content -NoNewline -Encoding ascii SHA256SUMS.txt
           Get-Content SHA256SUMS.txt
       - name: Attest
         if: steps.version.outputs.go == 'true'
