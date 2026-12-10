@@ -2,6 +2,12 @@
 
 Releases are published automatically when the version in `Cargo.toml` changes.
 
+## 0.3.5
+
+No change to the app itself; how it is built and published.
+- **Checksums and provenance**: each release has a `SHA256SUMS.txt` for its zip and exes, and a signed build-provenance attestation, so a download can be checked against what GitHub built from this repository (`gh attestation verify <file> --repo bca3244/Virtual-Pinball-Audio-Extraction-Tool`).
+- **Pinned build steps**: the GitHub Actions used to build are pinned to exact commits (Dependabot proposes updates), the release job has only the permissions it needs, and released exes are built without a reused build cache.
+
 ## 0.3.4
 
 Fixes from a security and bug audit.
