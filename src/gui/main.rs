@@ -26,11 +26,11 @@ use egui_extras::{Column, TableBuilder};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Instant;
 use vp_audio_extract::encode::Format;
 use vp_audio_extract::record::{self, Entry, Status};
-use vp_audio_extract::{backup, capture, encode, popper, state};
+use vp_audio_extract::{backup, capture, encode, popper, state, update};
 
 // ---- the app ------------------------------------------------------------------
 
@@ -172,6 +172,10 @@ struct App {
     ask_close: bool,
     /// Close once the run has stopped.
     close_when_done: bool,
+    /// The startup update check, until it answers.
+    update_rx: Option<mpsc::Receiver<Option<update::Update>>>,
+    /// A newer release, shown until dismissed.
+    update: Option<update::Update>,
 }
 
 impl App {
@@ -216,7 +220,13 @@ impl App {
             run_tables: 0,
             ask_close: false,
             close_when_done: false,
+            update_rx: None,
+            update: None,
         };
+        if app.settings.update_check && !update::disabled_by_env() {
+            let ctx = cc.egui_ctx.clone();
+            app.update_rx = Some(update::spawn(move || ctx.request_repaint()));
+        }
         app.parallel = app
             .settings
             .parallel
@@ -1065,6 +1075,15 @@ impl App {
                     )
                     .changed();
             });
+            ui.separator();
+            ui.strong("Updates");
+            changed |= ui
+                .checkbox(&mut self.settings.update_check, "Check for a new version at startup")
+                .on_hover_text(
+                    "Asks GitHub once per start whether a newer release is out, and shows a \
+                     link if so. Nothing is downloaded or installed.",
+                )
+                .changed();
             ui.add_space(6.0);
             if ui.button("Close").clicked() {
                 self.settings_open = false;
@@ -1555,6 +1574,42 @@ impl App {
         }
     }
 
+    /// "A newer version is out", once the startup check says so.
+    fn update_bar(&mut self, ui: &mut egui::Ui) {
+        if let Some(rx) = &self.update_rx {
+            match rx.try_recv() {
+                Ok(u) => {
+                    self.update = u;
+                    self.update_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => self.update_rx = None,
+            }
+        }
+        let Some(u) = &self.update else {
+            return;
+        };
+        let mut dismiss = false;
+        ui.horizontal(|ui| {
+            if ui.small_button("✕").on_hover_text("Dismiss").clicked() {
+                dismiss = true;
+            }
+            ui.label(
+                egui::RichText::new(format!(
+                    "Version {} is available (you have {}).",
+                    u.version,
+                    env!("CARGO_PKG_VERSION")
+                ))
+                .color(egui::Color32::from_rgb(90, 160, 230)),
+            );
+            ui.hyperlink_to("Open the release page", &u.url)
+                .on_hover_text(&u.url);
+        });
+        if dismiss {
+            self.update = None;
+        }
+    }
+
     fn notice_bar(&mut self, ui: &mut egui::Ui) {
         let Some((failed, msg)) = &self.notice else {
             return;
@@ -1741,6 +1796,7 @@ impl eframe::App for App {
             ui.separator();
             self.selection_bar(ui);
             self.progress(ui);
+            self.update_bar(ui);
             self.notice_bar(ui);
             ui.add_space(2.0);
         });

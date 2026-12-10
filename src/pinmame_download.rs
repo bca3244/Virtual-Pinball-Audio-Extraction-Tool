@@ -134,20 +134,7 @@ fn download_and_unpack(zip_path: &Path, scratch: &Path, cancel: Option<&AtomicBo
 }
 
 fn download(file: &mut std::fs::File, cancel: Option<&AtomicBool>) -> Result<()> {
-    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .tls_config(
-            TlsConfig::builder()
-                .provider(TlsProvider::NativeTls)
-                .root_certs(RootCerts::PlatformVerifier)
-                .build(),
-        )
-        .https_only(true)
-        .timeout_connect(Some(Duration::from_secs(30)))
-        .timeout_global(Some(Duration::from_secs(30 * 60)))
-        .user_agent(concat!("vp-audio-extract/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .into();
+    let agent = crate::https_agent(Duration::from_secs(30), Duration::from_secs(30 * 60));
     let resp = agent
         .get(URL)
         .call()

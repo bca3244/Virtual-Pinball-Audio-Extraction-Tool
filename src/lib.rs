@@ -13,10 +13,31 @@ pub mod popper;
 pub mod record;
 pub mod sources;
 pub mod state;
+pub mod update;
 pub mod vpx;
 pub mod wav;
 
 use std::path::PathBuf;
+use std::time::Duration;
+
+/// An HTTPS-only client using Windows' own TLS and certificate store, the
+/// system proxy, and this tool's name and version as its User-Agent.
+pub(crate) fn https_agent(connect: Duration, total: Duration) -> ureq::Agent {
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+    ureq::Agent::config_builder()
+        .tls_config(
+            TlsConfig::builder()
+                .provider(TlsProvider::NativeTls)
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .https_only(true)
+        .timeout_connect(Some(connect))
+        .timeout_global(Some(total))
+        .user_agent(concat!("vp-audio-extract/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into()
+}
 
 /// `<exe> worker ...`: one recording, run by [`record::Runner`] in a child
 /// process of whichever exe started it.

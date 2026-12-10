@@ -22,6 +22,8 @@ pub struct Settings {
     pub lufs: f64,
     /// Recordings at once (None: the default for this PC).
     pub parallel: Option<usize>,
+    /// Look for a newer release on GitHub at startup.
+    pub update_check: bool,
 }
 
 impl Settings {
@@ -38,6 +40,7 @@ impl Settings {
             level: true,
             lufs: capture::DEFAULT_LUFS,
             parallel: None,
+            update_check: true,
         };
         let Ok(text) = std::fs::read_to_string(cache.join("gui.txt")) else {
             return s;
@@ -66,6 +69,7 @@ impl Settings {
                 "fade_out" => s.fade_out = v.parse().unwrap_or(s.fade_out),
                 "level" => s.level = v != "0",
                 "lufs" => s.lufs = v.parse().unwrap_or(s.lufs),
+                "update_check" => s.update_check = v != "0",
                 _ => {}
             }
         }
@@ -79,7 +83,7 @@ impl Settings {
                 .unwrap_or_default()
         };
         let text = format!(
-            "popper={}\ndll={}\nffmpeg={}\nseconds={}\nformat={}\nparallel={}\nfade_in={}\nfade_out={}\nlevel={}\nlufs={}\n",
+            "popper={}\ndll={}\nffmpeg={}\nseconds={}\nformat={}\nparallel={}\nfade_in={}\nfade_out={}\nlevel={}\nlufs={}\nupdate_check={}\n",
             p(&self.popper),
             p(&self.dll),
             p(&self.ffmpeg),
@@ -89,7 +93,8 @@ impl Settings {
             self.fade_in,
             self.fade_out,
             self.level as u8,
-            self.lufs
+            self.lufs,
+            self.update_check as u8
         );
         // Whole or not at all: written beside it, then renamed in.
         let tmp = cache.join("gui.txt.vpae-part");

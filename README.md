@@ -37,6 +37,7 @@ Run **`vp-audio-extract-gui.exe`**. It finds Popper by itself (or use *Choose…
 - **Remove audio from N** removes the selected tables' Audio media, after asking. The files are moved to `data\removed\<time>\` beside the exe rather than deleted, so you can put them back.
 - **Restore…** lists each removal with its time and tables, and puts a batch back where it came from. A file whose place has been taken by new audio since stays in the backup rather than overwrite it.
 - **Settings…** holds the libpinmame DLL and ffmpeg (each found by itself, or chosen), clip length, format, how many recordings run at once, fades and loudness. The toolbar says when libpinmame will be downloaded, and warns in red when a chosen one can't be used. During a run each table shows what it's doing, the progress bar says about how long is left, and *Cancel* stops it (closing the window asks, then stops it too). The *Source* column says where the audio this tool made came from (hover for the file), and a banner sums up each run.
+- **New versions**: at startup the window asks GitHub whether a newer release is out and, if so, shows *Version X is available* with a link to its release page. Updating is up to you: nothing is downloaded or installed. See [Update check](#update-check).
 
 ## Command line
 
@@ -86,6 +87,7 @@ Close VPX while it records, because each recording keeps one CPU core busy in re
 | `--include-hidden` | also tables hidden in Popper |
 | `--cache DIR` | where results are remembered, instead of the `data` folder below (any command) |
 | `-v`, `--verbose` | more detail in the log |
+| `--no-update-check` | don't ask GitHub whether a newer version is out (any command) |
 
 Results are remembered in a `data` folder beside the exe (or `%LOCALAPPDATA%\vp-audio-extract` if that folder can't be written, e.g. under Program Files):
 
@@ -97,6 +99,14 @@ Results are remembered in a `data` folder beside the exe (or `%LOCALAPPDATA%\vp-
 - **`vp-audio-extract.log`** is the log of each run.
 
 Some ROMs only play attract or boot sounds, or need a special start sequence, so give the results a listen. Delete a bad file from Popper's `Audio` folder and re-run with `--retry -g <table>`, or replace it by hand.
+
+## Update check
+
+Both exes ask GitHub's API for this repository's latest full release (`releases/latest`, which leaves out pre-releases and drafts) once per start, on a background thread. If it's newer than the running version, the window shows a dismissable line with a link to the release page, and the command line prints one line to stderr when it finishes (it waits at most 2 s more for the answer). It only tells you: nothing is downloaded or installed, and no data about your PC or tables is sent beyond the request itself (the User-Agent names this tool and its version).
+
+Offline, a firewall, GitHub's rate limit or any other failure means no notice and no error (the log has a debug line with `-v`). A running beta hears only about a full release newer than itself (0.3.8-beta.1 is told about 0.3.8, not about 0.3.7).
+
+To turn it off: untick *Check for a new version at startup* in the window's Settings, pass `--no-update-check` on the command line, or set the environment variable `VPAE_NO_UPDATE_CHECK=1` (both exes).
 
 ## How it works
 
