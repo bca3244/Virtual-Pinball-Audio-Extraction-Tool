@@ -21,7 +21,7 @@ The recording approach (timeline, clip cutting, trough switches) is ported from 
 ## Requirements
 
 - Windows 10/11 x64 with PinUP Popper.
-- **libpinmame**. VPX 10.8.1 and newer ship it as `VisualPinball\plugins\pinmame\pinmame64.dll`, which is found automatically. Otherwise download a `libpinmame` Windows x64 build from the [PinMAME releases](https://github.com/vpinball/pinmame/releases) and pass `--pinmame-dll`. Note that `VPinMAME64.dll` (the COM server VPX tables use) is *not* libpinmame.
+- **libpinmame**. VPX 10.8.1 and newer ship it as `VisualPinball\plugins\pinmame\pinmame64.dll`, which is found automatically. If it can't be found, the first recording downloads the official PinMAME team build (libpinmame 3.7.0-477, Windows x64, 53 MB) from the [PinMAME releases](https://github.com/vpinball/pinmame/releases), checks it against its pinned SHA-256, and unpacks it unchanged into `data\pinmame\`. It isn't shipped with this tool because PinMAME's license allows passing it on only in its original archive. To use another build, choose it in Settings or pass `--pinmame-dll`. Note that `VPinMAME64.dll` (the COM server VPX tables use) is *not* libpinmame.
 - The tables' ROM zips, in VPinMAME's `roms` folder, the table folder's `pinmame\roms`, Popper's ROM folder, or anywhere you pass with `--rom-dir`. A clone ROM needs its parent set too, as in VPinMAME.
 - For MP3 output, nothing extra is needed. It uses ffmpeg if it finds one (Popper's `PinUPSystem\Recordings\ffmpeg.exe`, `--ffmpeg`, or PATH), otherwise Windows' own MP3 encoder. `--format ogg` needs ffmpeg.
 
@@ -36,7 +36,7 @@ Run **`vp-audio-extract-gui.exe`**. It finds Popper by itself (or use *Choose…
 - **⏵** beside a table's Audio plays it in the window (**⏹** stops it, and Space plays or stops the last row clicked); a clip recorded earlier but not installed yet can be previewed the same way.
 - **Remove audio from N** removes the selected tables' Audio media, after asking. The files are moved to `data\removed\<time>\` beside the exe rather than deleted, so you can put them back.
 - **Restore…** lists each removal with its time and tables, and puts a batch back where it came from. A file whose place has been taken by new audio since stays in the backup rather than overwrite it.
-- **Settings…** holds the libpinmame DLL and ffmpeg (each found by itself, or chosen), clip length, format, how many recordings run at once, fades and loudness. The toolbar warns in red when libpinmame can't be found. During a run each table shows what it's doing, the progress bar says about how long is left, and *Cancel* stops it (closing the window asks, then stops it too). The *Source* column says where the audio this tool made came from (hover for the file), and a banner sums up each run.
+- **Settings…** holds the libpinmame DLL and ffmpeg (each found by itself, or chosen), clip length, format, how many recordings run at once, fades and loudness. The toolbar says when libpinmame will be downloaded, and warns in red when a chosen one can't be used. During a run each table shows what it's doing, the progress bar says about how long is left, and *Cancel* stops it (closing the window asks, then stops it too). The *Source* column says where the audio this tool made came from (hover for the file), and a banner sums up each run.
 
 ## Command line
 
@@ -50,6 +50,9 @@ vp-audio-extract record
 
 # Just a few tables, by Popper name, display name or ROM name
 vp-audio-extract record -g "Medieval Madness" -g afm_113b
+
+# Download the official libpinmame build now (otherwise it's downloaded when first needed)
+vp-audio-extract fetch-pinmame
 
 # List removed audio, and put back the newest removal
 vp-audio-extract restore
@@ -67,6 +70,7 @@ Close VPX while it records, because each recording keeps one CPU core busy in re
 | `--popper DIR` | Popper's `PinUPSystem` folder (found by itself otherwise) |
 | `--vpx DIR` | Visual Pinball's folder (from Popper's emulator setup, else `C:\vPinball\VisualPinball`) |
 | `--pinmame-dll PATH` | libpinmame to use |
+| `--no-download` | don't download the official libpinmame build when none is found (`record` only) |
 | `--rom-dir DIR` | extra folder with ROM zips (repeatable) |
 | `-g NAME`, `--game NAME` | only this table, by Popper name, display name or ROM name (repeatable) |
 | `--ffmpeg PATH` | ffmpeg.exe to encode with (`record` only; default Popper's own, else PATH, else Windows' MP3 encoder) |
@@ -89,6 +93,7 @@ Results are remembered in a `data` folder beside the exe (or `%LOCALAPPDATA%\vp-
 - **`verdicts\`** lists the ROMs that gave no music. They aren't tried again until their zip files change (a parent set added, a newer version) or you pass `--retry`.
 - **`installed\`** remembers what each table's audio was made from, for `--changed`.
 - **`removed\`** holds audio removed in the window or replaced, one folder per removal, until it's restored.
+- **`pinmame\<version>\`** holds the official libpinmame build, downloaded only when Visual Pinball's own copy can't be found.
 - **`vp-audio-extract.log`** is the log of each run.
 
 Some ROMs only play attract or boot sounds, or need a special start sequence, so give the results a listen. Delete a bad file from Popper's `Audio` folder and re-run with `--retry -g <table>`, or replace it by hand.

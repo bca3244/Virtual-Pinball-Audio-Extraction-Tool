@@ -140,22 +140,27 @@ pub fn rom_dirs(emu: &Emulator, table: Option<&Path>, opts: &Options) -> Vec<Pat
     dedupe(out)
 }
 
+/// The file names a libpinmame DLL goes by.
+pub const PINMAME_NAMES: &[&str] = &[
+    "pinmame64.dll",
+    "libpinmame64.dll",
+    "libpinmame.dll",
+    "pinmame.dll",
+];
+
 /// libpinmame: `--pinmame-dll`, else VPX's own plugin (10.8.1+), else one
-/// beside this exe. (VPinMAME64.dll, the COM server, is not libpinmame.)
+/// beside this exe, else the official build downloaded earlier into
+/// `<data>\pinmame` (see [`crate::pinmame_download`]). (VPinMAME64.dll, the
+/// COM server, is not libpinmame.)
 pub fn find_pinmame(
     explicit: Option<&Path>,
     emus: &[Emulator],
     vpx_dir: Option<&Path>,
+    data_dir: Option<&Path>,
 ) -> Option<PathBuf> {
     if let Some(p) = explicit {
         return p.is_file().then(|| p.to_path_buf());
     }
-    const NAMES: &[&str] = &[
-        "pinmame64.dll",
-        "libpinmame64.dll",
-        "libpinmame.dll",
-        "pinmame.dll",
-    ];
     let mut dirs: Vec<PathBuf> = Vec::new();
     for emu in emus.iter().filter(|e| e.is_visual_pinball()) {
         for vp in vpx_dirs(emu, vpx_dir) {
@@ -175,8 +180,9 @@ pub fn find_pinmame(
     }
     dedupe(dirs)
         .into_iter()
-        .flat_map(|d| NAMES.iter().map(move |n| d.join(n)))
+        .flat_map(|d| PINMAME_NAMES.iter().map(move |n| d.join(n)))
         .find(|p| p.is_file())
+        .or_else(|| data_dir.and_then(crate::pinmame_download::installed))
 }
 
 fn table_path(emu: &Emulator, game: &Game) -> Option<PathBuf> {

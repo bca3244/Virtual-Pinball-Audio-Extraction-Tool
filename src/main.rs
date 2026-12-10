@@ -1,7 +1,7 @@
 //! Command line for vp-audio-extract (see the library docs). The window
 //! version is `vp-audio-extract-gui`.
 
-use vp_audio_extract::{backup, capture, encode, popper, record, state};
+use vp_audio_extract::{backup, capture, encode, pinmame_download, popper, record, state};
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -49,7 +49,13 @@ enum Cmd {
         /// Show what would be recorded without running anything.
         #[arg(long)]
         dry_run: bool,
+        /// Don't download the official libpinmame build when none is found.
+        #[arg(long)]
+        no_download: bool,
     },
+    /// Download the official libpinmame build (the fallback used when
+    /// Visual Pinball's own copy can't be found) into data\pinmame.
+    FetchPinmame,
 }
 
 #[derive(Args)]
@@ -196,12 +202,18 @@ fn run(cli: Cli) -> Result<()> {
         );
         return Ok(());
     }
+    if let Cmd::FetchPinmame = cli.command {
+        let cache = state::Cache::open(cli.cache.as_deref()).context("opening the cache folder")?;
+        let dll = pinmame_download::ensure(&cache.dir)?;
+        println!("{}", dll.display());
+        return Ok(());
+    }
     let popper_dir = popper::find(cli.popper.as_deref())?;
     log::debug!("Popper: {}", popper_dir.display());
     let db = popper::Db::open(&popper_dir)?;
     let cache = state::Cache::open(cli.cache.as_deref()).context("opening the cache folder")?;
     match cli.command {
-        Cmd::Restore { .. } => unreachable!("handled above"),
+        Cmd::Restore { .. } | Cmd::FetchPinmame => unreachable!("handled above"),
         Cmd::Scan(common) => {
             let mut opts = common.options();
             opts.popper_dir = Some(popper_dir.clone());
@@ -215,6 +227,7 @@ fn run(cli: Cli) -> Result<()> {
             ffmpeg,
             parallel,
             dry_run,
+            no_download,
         } => {
             let format = common.format;
             let mut opts = common.options();
@@ -234,10 +247,21 @@ fn run(cli: Cli) -> Result<()> {
             }
             let emus = db.emulators()?;
             drop(db);
-            let dll = record::find_pinmame(pinmame_dll.as_deref(), &emus, opts.vpx_dir.as_deref());
+            let mut dll = record::find_pinmame(
+                pinmame_dll.as_deref(),
+                &emus,
+                opts.vpx_dir.as_deref(),
+                Some(&cache.dir),
+            );
             let roms_to_record = entries.iter().any(|e| {
                 matches!(e.status, record::Status::Todo) && !e.from_table() && e.pin.is_none()
             });
+            if dll.is_none() && roms_to_record && pinmame_dll.is_none() && !no_download {
+                match pinmame_download::ensure(&cache.dir) {
+                    Ok(d) => dll = Some(d),
+                    Err(e) => log::error!("{e:#}"),
+                }
+            }
             match &dll {
                 Some(d) => log::info!("libpinmame: {}", d.display()),
                 None if roms_to_record => bail!(
@@ -325,9 +349,17 @@ mod tests {
             let cli = Cli::try_parse_from(&args).unwrap();
             let opts = match cli.command {
                 Cmd::Scan(c) | Cmd::Record { common: c, .. } => c.options(),
-                Cmd::Restore { .. } => unreachable!(),
+                Cmd::Restore { .. } | Cmd::FetchPinmame => unreachable!(),
             };
             assert_eq!(opts.finish.lufs, want, "{args:?}");
         }
+        assert!(matches!(
+            Cli::try_parse_from(["x", "fetch-pinmame"]).unwrap().command,
+            Cmd::FetchPinmame
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["x", "record", "--no-download"]).unwrap().command,
+            Cmd::Record { no_download: true, .. }
+        ));
     }
 }

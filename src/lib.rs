@@ -8,6 +8,7 @@ pub mod backup;
 pub mod capture;
 pub mod encode;
 pub mod pinmame;
+pub mod pinmame_download;
 pub mod popper;
 pub mod record;
 pub mod sources;
