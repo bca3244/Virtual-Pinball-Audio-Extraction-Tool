@@ -13,7 +13,7 @@ struct Cli {
     /// Popper's PinUPSystem folder (found by itself if left out).
     #[arg(long, global = true)]
     popper: Option<PathBuf>,
-    /// Where clips and results are remembered [default: %LOCALAPPDATA%\vp-audio-extract].
+    /// Where clips and results are remembered [default: data\ beside the exe, else %LOCALAPPDATA%\vp-audio-extract].
     #[arg(long, global = true)]
     cache: Option<PathBuf>,
     /// More detail in the log.
