@@ -4,7 +4,7 @@ Releases are published automatically when the version in `Cargo.toml` changes.
 
 ## 0.3.8
 
-- **New-version notice**: at startup the window and the command line ask GitHub whether a newer full release is out (pre-releases never count) and, if so, say so with a link to its release page. Notify only: nothing is downloaded or installed. It never delays startup and stays silent when offline. Turn it off with the new Settings checkbox, `--no-update-check`, or `VPAE_NO_UPDATE_CHECK=1`.
+- **New-version notice**: at startup the window and the command line ask GitHub whether a newer full release is out (pre-releases never count) and, if so, say so with a link to its release page. Notify only: nothing is downloaded or installed. GitHub is asked at most once a day (the answer is kept in `data\update-check.txt`), a dismissed notice stays hidden for that version, it never delays startup, and it stays silent when offline. Turn it off with the new Settings checkbox, `--no-update-check`, or `VPAE_NO_UPDATE_CHECK=1`.
 
 ## 0.3.7
 

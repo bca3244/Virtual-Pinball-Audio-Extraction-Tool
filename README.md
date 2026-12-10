@@ -96,15 +96,16 @@ Results are remembered in a `data` folder beside the exe (or `%LOCALAPPDATA%\vp-
 - **`installed\`** remembers what each table's audio was made from, for `--changed`.
 - **`removed\`** holds audio removed in the window or replaced, one folder per removal, until it's restored.
 - **`pinmame\<version>\`** holds the official libpinmame build, downloaded only when Visual Pinball's own copy can't be found.
+- **`update-check.txt`** keeps the last answer from the [update check](#update-check), so GitHub is asked at most once a day.
 - **`vp-audio-extract.log`** is the log of each run.
 
 Some ROMs only play attract or boot sounds, or need a special start sequence, so give the results a listen. Delete a bad file from Popper's `Audio` folder and re-run with `--retry -g <table>`, or replace it by hand.
 
 ## Update check
 
-Both exes ask GitHub's API for this repository's latest full release (`releases/latest`, which leaves out pre-releases and drafts) once per start, on a background thread. If it's newer than the running version, the window shows a dismissable line with a link to the release page, and the command line prints one line to stderr when it finishes (it waits at most 2 s more for the answer). It only tells you: nothing is downloaded or installed, and no data about your PC or tables is sent beyond the request itself (the User-Agent names this tool and its version).
+Both exes ask GitHub's API for this repository's latest full release (`releases/latest`, which leaves out pre-releases and drafts) on a background thread at startup, at most once a day: the answer is kept in `data\update-check.txt` and reused until it's a day old. If that release is newer than the running version, the window shows a line with a link to the release page (dismissing it hides it until an even newer version is out), and the command line prints one line to stderr when it finishes (on the day's first run it waits at most 2 s more for the answer). It only tells you: nothing is downloaded or installed, and no data about your PC or tables is sent beyond the request itself (the User-Agent names this tool and its version).
 
-Offline, a firewall, GitHub's rate limit or any other failure means no notice and no error (the log has a debug line with `-v`). A running beta hears only about a full release newer than itself (0.3.8-beta.1 is told about 0.3.8, not about 0.3.7).
+Offline, a firewall, GitHub's rate limit or any other failure means no notice and no error (the command line logs why with `-v`); a failed check isn't tried again until the next day. A running beta hears only about a full release newer than itself (0.3.8-beta.1 is told about 0.3.8, not about 0.3.7).
 
 To turn it off: untick *Check for a new version at startup* in the window's Settings, pass `--no-update-check` on the command line, or set the environment variable `VPAE_NO_UPDATE_CHECK=1` (both exes).
 

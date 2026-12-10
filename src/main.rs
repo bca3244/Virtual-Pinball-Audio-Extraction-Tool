@@ -180,7 +180,10 @@ fn main() {
         matches!(cli.command, Cmd::FetchPinmame),
     );
     // Asked alongside the work, told at the end (never waited for long).
-    let check = (!cli.no_update_check && !update::disabled_by_env()).then(|| update::spawn(|| {}));
+    let check = (!cli.no_update_check && !update::disabled_by_env()).then(|| {
+        let data = state::Cache::open(cache_dir.as_deref()).ok().map(|c| c.dir);
+        update::spawn(data, || {})
+    });
     let result = run(cli);
     if let Some(rx) = check {
         if let Ok(Some(u)) = rx.recv_timeout(std::time::Duration::from_secs(2)) {
@@ -386,13 +389,8 @@ mod tests {
             Cmd::FetchPinmame
         ));
         assert!(matches!(
-            Cli::try_parse_from(["x", "record", "--no-download"])
-                .unwrap()
-                .command,
-            Cmd::Record {
-                no_download: true,
-                ..
-            }
+            Cli::try_parse_from(["x", "record", "--no-download"]).unwrap().command,
+            Cmd::Record { no_download: true, .. }
         ));
     }
 }

@@ -225,7 +225,8 @@ impl App {
         };
         if app.settings.update_check && !update::disabled_by_env() {
             let ctx = cc.egui_ctx.clone();
-            app.update_rx = Some(update::spawn(move || ctx.request_repaint()));
+            let data = Some(app.cache.clone());
+            app.update_rx = Some(update::spawn(data, move || ctx.request_repaint()));
         }
         app.parallel = app
             .settings
@@ -1081,7 +1082,8 @@ impl App {
                 .checkbox(&mut self.settings.update_check, "Check for a new version at startup")
                 .on_hover_text(
                     "Asks GitHub once per start whether a newer release is out, and shows a \
-                     link if so. Nothing is downloaded or installed.",
+                     link if so (at most once a day). Nothing is downloaded or installed. \
+                     Takes effect from the next start.",
                 )
                 .changed();
             ui.add_space(6.0);
@@ -1579,7 +1581,11 @@ impl App {
         if let Some(rx) = &self.update_rx {
             match rx.try_recv() {
                 Ok(u) => {
-                    self.update = u;
+                    // Not again once dismissed (until a newer one is out).
+                    self.update = u.filter(|u| {
+                        self.settings.update_dismissed.as_deref()
+                            != Some(u.version.to_string().as_str())
+                    });
                     self.update_rx = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -1591,7 +1597,11 @@ impl App {
         };
         let mut dismiss = false;
         ui.horizontal(|ui| {
-            if ui.small_button("✕").on_hover_text("Dismiss").clicked() {
+            if ui
+                .small_button("✕")
+                .on_hover_text("Dismiss (not shown again for this version)")
+                .clicked()
+            {
                 dismiss = true;
             }
             ui.label(
@@ -1606,7 +1616,10 @@ impl App {
                 .on_hover_text(&u.url);
         });
         if dismiss {
-            self.update = None;
+            if let Some(u) = self.update.take() {
+                self.settings.update_dismissed = Some(u.version.to_string());
+                self.settings.save(&self.cache);
+            }
         }
     }
 

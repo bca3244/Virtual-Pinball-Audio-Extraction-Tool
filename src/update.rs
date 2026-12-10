@@ -10,16 +10,25 @@
 use anyhow::{bail, Context, Result};
 use semver::Version;
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Set (to anything but `0` or empty) to never check.
 pub const ENV_OFF: &str = "VPAE_NO_UPDATE_CHECK";
 
 /// This tool's GitHub repository (`owner/name`).
-const REPO: &str = "bca3244/Virtual-Pinball-Audio-Extraction-Tool";
-const API: &str =
-    "https://api.github.com/repos/bca3244/Virtual-Pinball-Audio-Extraction-Tool/releases/latest";
+macro_rules! repo {
+    () => {
+        "bca3244/Virtual-Pinball-Audio-Extraction-Tool"
+    };
+}
+const REPO: &str = repo!();
+const API: &str = concat!("https://api.github.com/repos/", repo!(), "/releases/latest");
+/// GitHub is asked at most this often; in between, its last answer is used.
+const EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// Where the last answer is kept: `<seconds since 1970>\n<latest version or empty>`.
+const STAMP: &str = "update-check.txt";
 /// The answer is about 10 KB per asset; more than this isn't a release.
 const MAX_BODY_BYTES: u64 = 1 << 20;
 
@@ -44,13 +53,17 @@ pub fn disabled_by_env() -> bool {
 
 /// Checks on a thread of its own. The receiver gets one message: the
 /// newer release, or `None` (up to date, or the check failed). `done` runs
-/// after it's sent (the GUI repaints).
-pub fn spawn(done: impl FnOnce() + Send + 'static) -> mpsc::Receiver<Option<Update>> {
+/// after it's sent (the GUI repaints). With a `data` folder, GitHub is
+/// asked at most once a day and its last answer reused in between.
+pub fn spawn(
+    data: Option<PathBuf>,
+    done: impl FnOnce() + Send + 'static,
+) -> mpsc::Receiver<Option<Update>> {
     let (tx, rx) = mpsc::channel();
     let r = std::thread::Builder::new()
         .name("update-check".into())
         .spawn(move || {
-            let found = match check() {
+            let found = match check_cached(data.as_deref()) {
                 Ok(u) => u,
                 Err(e) => {
                     log::debug!("update check: {e:#}");
@@ -69,8 +82,57 @@ pub fn spawn(done: impl FnOnce() + Send + 'static) -> mpsc::Receiver<Option<Upda
     rx
 }
 
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The last answer kept in `data`, if it's under a day old.
+fn cached(data: &Path, now: u64) -> Option<Option<Version>> {
+    let text = std::fs::read_to_string(data.join(STAMP)).ok()?;
+    let (at, v) = text.split_once('\n')?;
+    let at: u64 = at.trim().parse().ok()?;
+    // A clock set back counts as stale too.
+    if at > now || now - at >= EVERY.as_secs() {
+        return None;
+    }
+    match v.trim() {
+        "" => Some(None),
+        v => Version::parse(v).ok().map(Some),
+    }
+}
+
+/// [`check`], or the answer kept from one under a day ago.
+fn check_cached(data: Option<&Path>) -> Result<Option<Update>> {
+    let running = current();
+    if let Some(latest) = data.and_then(|d| cached(d, now())) {
+        return Ok(latest.and_then(|v| offer(&running, v)));
+    }
+    let latest = latest();
+    if let Some(d) = data {
+        // A failed check is kept too (as "nothing newer"): offline PCs
+        // don't ask again on every start.
+        let v = latest.as_ref().ok().and_then(|v| v.as_ref());
+        let text = format!(
+            "{}\n{}\n",
+            now(),
+            v.map(|v| v.to_string()).unwrap_or_default()
+        );
+        if let Err(e) = std::fs::write(d.join(STAMP), text) {
+            log::debug!("update check: couldn't save the answer: {e}");
+        }
+    }
+    Ok(latest?.and_then(|v| offer(&running, v)))
+}
+
 /// Asks GitHub now (blocks for up to about 10 s).
 pub fn check() -> Result<Option<Update>> {
+    Ok(latest()?.and_then(|v| offer(&current(), v)))
+}
+
+/// The latest full release's version, from GitHub.
+fn latest() -> Result<Option<Version>> {
     let agent = crate::https_agent(Duration::from_secs(5), Duration::from_secs(10));
     let resp = agent
         .get(API)
@@ -85,12 +147,18 @@ pub fn check() -> Result<Option<Update>> {
         .reader()
         .read_to_string(&mut body)
         .context("reading GitHub's answer")?;
-    newer_than(&current(), &body)
+    parse_latest(&body)
 }
 
 /// The release in GitHub's `releases/latest` answer, if it's a full
 /// release newer than `running`.
 pub fn newer_than(running: &Version, body: &str) -> Result<Option<Update>> {
+    Ok(parse_latest(body)?.and_then(|v| offer(running, v)))
+}
+
+/// The version of the full release in GitHub's answer (None: a draft or
+/// prerelease, or no release at all).
+fn parse_latest(body: &str) -> Result<Option<Version>> {
     let v: serde_json::Value = serde_json::from_str(body).context("GitHub's answer isn't JSON")?;
     if v["draft"].as_bool() != Some(false) || v["prerelease"].as_bool() != Some(false) {
         // `latest` never gives either, but a beta is never offered.
@@ -101,14 +169,26 @@ pub fn newer_than(running: &Version, body: &str) -> Result<Option<Update>> {
     };
     let latest = Version::parse(tag.strip_prefix('v').unwrap_or(tag))
         .with_context(|| format!("the latest release's tag {tag:?} isn't a version"))?;
-    if !latest.pre.is_empty() || latest <= *running {
+    if !latest.pre.is_empty() {
         return Ok(None);
     }
-    Ok(Some(Update {
+    Ok(Some(latest))
+}
+
+/// `latest`, if it's newer than `running`. Build metadata (`+...`) is
+/// ignored: 0.3.8+1 isn't newer than 0.3.8.
+fn offer(running: &Version, mut latest: Version) -> Option<Update> {
+    latest.build = semver::BuildMetadata::EMPTY;
+    let mut running = running.clone();
+    running.build = semver::BuildMetadata::EMPTY;
+    if !latest.pre.is_empty() || latest <= running {
+        return None;
+    }
+    Some(Update {
         // From the parsed version, so it's only ever this repository's page.
         url: format!("https://github.com/{REPO}/releases/tag/v{latest}"),
         version: latest,
-    }))
+    })
 }
 
 #[cfg(test)]
@@ -184,6 +264,44 @@ mod tests {
         assert!(newer_than(&r, r#"{"message":"Not Found"}"#).is_ok_and(|u| u.is_none()));
         assert!(newer_than(&r, &body("latest", false, false)).is_err());
         assert!(newer_than(&r, &body("v1.0.0/../../evil", false, false)).is_err());
+    }
+
+    #[test]
+    fn build_metadata_is_not_newer() {
+        assert_eq!(
+            newer_than(&v("0.3.8"), &body("v0.3.8+1", false, false)).unwrap(),
+            None
+        );
+        assert_eq!(
+            newer_than(&v("0.3.8+local"), &body("v0.3.8", false, false)).unwrap(),
+            None
+        );
+        let u = newer_than(&v("0.3.8"), &body("v0.3.9+1", false, false))
+            .unwrap()
+            .unwrap();
+        assert!(u.url.ends_with("/releases/tag/v0.3.9"));
+    }
+
+    #[test]
+    fn answer_is_kept_for_a_day() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let day = EVERY.as_secs();
+        assert_eq!(cached(p, 1000), None);
+        std::fs::write(p.join(STAMP), "1000\n0.4.0\n").unwrap();
+        assert_eq!(cached(p, 1000 + day - 1), Some(Some(v("0.4.0"))));
+        assert_eq!(cached(p, 1000 + day), None);
+        // Clock set back: asked again.
+        assert_eq!(cached(p, 999), None);
+        std::fs::write(p.join(STAMP), "1000\n\n").unwrap();
+        assert_eq!(cached(p, 1001), Some(None));
+        std::fs::write(p.join(STAMP), "junk").unwrap();
+        assert_eq!(cached(p, 1001), None);
+    }
+
+    #[test]
+    fn api_names_the_repo() {
+        assert!(API.contains(REPO));
     }
 
     #[test]
