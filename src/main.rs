@@ -1,7 +1,7 @@
 //! Command line for vp-audio-extract (see the library docs). The window
 //! version is `vp-audio-extract-gui`.
 
-use vp_audio_extract::{backup, capture, encode, pinmame_download, popper, record, state};
+use vp_audio_extract::{backup, capture, encode, pinmame_download, popper, record, state, update};
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -19,6 +19,10 @@ struct Cli {
     /// More detail in the log.
     #[arg(short, long, global = true)]
     verbose: bool,
+    /// Don't ask GitHub whether a newer version is out (also: set
+    /// VPAE_NO_UPDATE_CHECK=1).
+    #[arg(long, global = true)]
+    no_update_check: bool,
     #[command(subcommand)]
     command: Cmd,
 }
@@ -166,16 +170,30 @@ fn init_logging(verbose: bool, file: Option<PathBuf>, to_stderr: bool) {
 fn main() {
     vp_audio_extract::run_worker_if_requested();
     let cli = Cli::parse();
-    let cache_dir = cli.cache.clone();
-    let log_file = state::Cache::open(cache_dir.as_deref())
-        .ok()
-        .map(|c| c.dir.join("vp-audio-extract.log"));
+    let data_dir = state::Cache::open(cli.cache.as_deref()).ok().map(|c| c.dir);
+    let log_file = data_dir.as_ref().map(|d| d.join("vp-audio-extract.log"));
     init_logging(
         cli.verbose,
         log_file,
         matches!(cli.command, Cmd::FetchPinmame),
     );
-    if let Err(e) = run(cli) {
+    // Asked alongside the work, told at the end (never waited for long).
+    let check = (!cli.no_update_check && !update::disabled_by_env()).then(|| {
+        update::spawn(data_dir, || {})
+    });
+    let result = run(cli);
+    if let Some(rx) = check {
+        if let Ok(Some(u)) = rx.recv_timeout(std::time::Duration::from_secs(2)) {
+            // stderr: stdout may be a result (fetch-pinmame's path).
+            eprintln!(
+                "vp-audio-extract {} is available (you have {}): {}",
+                u.version,
+                env!("CARGO_PKG_VERSION"),
+                u.url
+            );
+        }
+    }
+    if let Err(e) = result {
         log::error!("{e:#}");
         std::process::exit(1);
     }
