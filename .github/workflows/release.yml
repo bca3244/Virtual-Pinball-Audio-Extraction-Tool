@@ -1,22 +1,32 @@
 name: Release
 
 # Publishes the Windows exes as a GitHub release, either:
-# - automatically, when a push to main carries a Cargo.toml version that has no release yet (v<version>, a pre-release
-#   when it has a "-", notes from CHANGELOG.md), or
+# - automatically, when a push to main carries a Cargo.toml version that
+#   has no release yet (v<version>, a pre-release when it has a "-", notes
+#   from CHANGELOG.md), or
 # - when a tag like v0.1.0 is pushed (or a release is made on GitHub).
+# Each release carries SHA256SUMS.txt and a signed build-provenance
+# attestation of its files (check with `gh attestation verify <file>
+# --repo bca3244/Virtual-Pinball-Audio-Extraction-Tool`).
+# Actions are pinned to commit SHAs; Dependabot keeps them current.
 on:
   push:
     branches: [main]
     tags: ["v*"]
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   release:
     runs-on: windows-latest
+    permissions:
+      contents: write # create the release
+      id-token: write # sign the attestation
+      attestations: write # store the attestation
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Version
         id: version
         shell: pwsh
@@ -38,10 +48,11 @@ jobs:
           "tag=$tag" | Out-File -Append $env:GITHUB_OUTPUT
           "go=$go" | Out-File -Append $env:GITHUB_OUTPUT
           $global:LASTEXITCODE = 0
-      - uses: dtolnay/rust-toolchain@stable
+      # No build cache here: what is published is built from scratch.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         if: steps.version.outputs.go == 'true'
-      - uses: Swatinem/rust-cache@v2
-        if: steps.version.outputs.go == 'true'
+        with:
+          toolchain: stable
       - name: Build
         if: steps.version.outputs.go == 'true'
         run: cargo build --release --locked
@@ -60,6 +71,21 @@ jobs:
           Copy-Item LICENSE* $name
           Compress-Archive -Path "$name/*" -DestinationPath "$name.zip"
           "ZIP=$name.zip" | Out-File -Append $env:GITHUB_ENV
+          # sha256sum format: "<hash>  <file>", one line per published file.
+          $sums = foreach ($f in @("$name.zip", "target/release/vp-audio-extract-gui.exe", "target/release/vp-audio-extract.exe")) {
+            "{0}  {1}" -f (Get-FileHash -Algorithm SHA256 $f).Hash.ToLowerInvariant(), (Split-Path -Leaf $f)
+          }
+          $sums -join "`n" | Set-Content -NoNewline -Encoding ascii SHA256SUMS.txt
+          Add-Content -Encoding ascii SHA256SUMS.txt ""
+          Get-Content SHA256SUMS.txt
+      - name: Attest
+        if: steps.version.outputs.go == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ env.ZIP }}
+            target/release/vp-audio-extract-gui.exe
+            target/release/vp-audio-extract.exe
       - name: Publish
         if: steps.version.outputs.go == 'true'
         shell: pwsh
@@ -69,7 +95,7 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
         run: |
           $tag = $env:TAG
-          $files = @($env:ZIP, "target/release/vp-audio-extract-gui.exe", "target/release/vp-audio-extract.exe")
+          $files = @($env:ZIP, "target/release/vp-audio-extract-gui.exe", "target/release/vp-audio-extract.exe", "SHA256SUMS.txt")
           # A release made on GitHub first (which creates the tag) gets the
           # files added, but files already published are never replaced: a
           # re-pushed tag must not swap the exes people have downloaded.
