@@ -68,6 +68,10 @@ Close VPX while it records, because each recording keeps one CPU core busy in re
 | `--vpx DIR` | Visual Pinball's folder (from Popper's emulator setup, else `C:\vPinball\VisualPinball`) |
 | `--pinmame-dll PATH` | libpinmame to use |
 | `--rom-dir DIR` | extra folder with ROM zips (repeatable) |
+| `-g NAME`, `--game NAME` | only this table, by Popper name, display name or ROM name (repeatable) |
+| `--ffmpeg PATH` | ffmpeg.exe to encode with (`record` only; default Popper's own, else PATH, else Windows' MP3 encoder) |
+| `--parallel N` | recordings at once (`record` only; default half the CPU cores less one, 1 to 6) |
+| `--dry-run` | show what `record` would do without recording anything |
 | `--seconds N` | clip length, 5 to 120 (default 30) |
 | `--lufs N\|off` | loudness every clip is levelled to, -40 to -6 LUFS (default -16); `off` normalises by peak instead |
 | `--fade-in S`, `--fade-out S` | fade lengths in seconds, 0 to 10 (defaults 0 and 1) |
@@ -76,7 +80,8 @@ Close VPX while it records, because each recording keeps one CPU core busy in re
 | `--changed` | also re-record tables whose ROM zip or table changed since this tool made their audio (audio replaced by hand, or not made by this tool, is left alone) |
 | `--retry` | ignore remembered results ("gave no music", cached clips) |
 | `--include-hidden` | also tables hidden in Popper |
-| `-v` | more detail |
+| `--cache DIR` | where results are remembered, instead of the `data` folder below (any command) |
+| `-v`, `--verbose` | more detail in the log |
 
 Results are remembered in a `data` folder beside the exe (or `%LOCALAPPDATA%\vp-audio-extract` if that folder can't be written, e.g. under Program Files):
 
@@ -97,7 +102,22 @@ Some ROMs only play attract or boot sounds, or need a special start sequence, so
 
 ## Releases
 
-Pushing a tag such as `v0.1.0` (or `v0.1.0-beta.1` for a pre-release) builds both exes on GitHub Actions and publishes them, zipped with this README, as a GitHub release.
+Releases are built and published by GitHub Actions ([`release.yml`](.github/workflows/release.yml)):
+
+- **Automatically from `main`:** a push to `main` whose `Cargo.toml` version has no release yet builds, tests and publishes `v<version>` (a pre-release when the version has a `-`, such as `0.4.0-beta.1`), with that version's section of [CHANGELOG.md](CHANGELOG.md) as its notes. Pushes to other branches never publish.
+- **From a tag:** pushing a tag such as `v0.1.0` publishes that tag the same way.
+- **Never replaced:** files already published in a release are never swapped out; a re-run on a release that already has files fails instead.
+
+Each release has the zip (both exes, this README and the licenses), the two exes on their own, and `SHA256SUMS.txt`. To check a download:
+
+```powershell
+# (use the version you downloaded) The hash should match the file's line in SHA256SUMS.txt
+Get-FileHash -Algorithm SHA256 vp-audio-extract-v0.3.5-windows-x64.zip
+
+# Or check the signed build-provenance attestation (needs the GitHub CLI):
+# proves the file was built by this repository's release workflow
+gh attestation verify vp-audio-extract-v0.3.5-windows-x64.zip --repo bca3244/Virtual-Pinball-Audio-Extraction-Tool
+```
 
 ## Building
 
