@@ -1902,6 +1902,17 @@ impl Runner<'_> {
             match installed {
                 Ok(dest) => {
                     log::info!("{}: wrote {}", e.game.display, dest.display());
+                    // VPX 10.9's own frontend reads the table's medias folder.
+                    if let Some(t) = e.table.as_deref().filter(|t| t.is_file()) {
+                        match popper::install_table_media(clip, t) {
+                            Ok(Some(m)) => log::info!("{}: wrote {}", e.game.display, m.display()),
+                            Ok(None) => log::debug!(
+                                "{}: its medias folder already has (Audio) media",
+                                e.game.display
+                            ),
+                            Err(err) => log::warn!("{}: {err:#}", e.game.display),
+                        }
+                    }
                     let source = source_id(e, self.opts);
                     self.cache
                         .set_installed(media, &e.game.name, &source, what, &dest);
