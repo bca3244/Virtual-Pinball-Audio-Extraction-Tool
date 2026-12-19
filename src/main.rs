@@ -287,8 +287,15 @@ fn run(cli: Cli) -> Result<()> {
                     && !e.vpmu
             });
             let vpmu_dll = record::find_vpmu(&emus, opts.vpx_dir.as_deref());
-            if let Some(d) = &vpmu_dll {
-                log::info!("VPMU: {}", d.display());
+            match &vpmu_dll {
+                Some(d) => log::info!("VPMU: {}", d.display()),
+                None if entries
+                    .iter()
+                    .any(|e| e.vpmu && matches!(e.status, record::Status::Todo)) =>
+                {
+                    log::warn!("VPMU tables to record, but VPMU's vpmu64.dll wasn't found (install VPMU into VPX 10.9)")
+                }
+                None => {}
             }
             if dll.is_none() && roms_to_record && pinmame_dll.is_none() && !no_download {
                 match pinmame_download::ensure(&cache.dir, None) {

@@ -65,6 +65,10 @@ pub struct Entry {
     /// Its table runs on VPMU (SPIKE 2, Chicago Gaming, Pedretti): recorded
     /// with VPMU's emulator, not PinMAME's (see [`crate::vpmu`]).
     pub vpmu: bool,
+    /// On VPMU with a system script the plugin holds (SPIKE 2, Pulp
+    /// Fiction): coin and Start from [`vpmu::cabinet`], and Guided Setup
+    /// from a blank NVRAM.
+    pub vpmu_builtin: bool,
 }
 
 impl Entry {
@@ -265,6 +269,7 @@ pub fn plan(db: &Db, cache: &Cache, opts: &Options) -> Result<Vec<Entry>> {
             existing: None,
             pin: None,
             vpmu: false,
+            vpmu_builtin: false,
         };
         let Some(media) = emu.media_dir.as_deref() else {
             entry.status = Status::NoMediaDir;
@@ -278,12 +283,17 @@ pub fn plan(db: &Db, cache: &Cache, opts: &Options) -> Result<Vec<Entry>> {
                 .ok()
         });
         entry.vpmu = script.as_deref().is_some_and(vpmu::is_vpmu_script);
+        entry.vpmu_builtin = script.as_deref().is_some_and(vpmu::uses_builtin_script);
         // Popper's ROM field is often empty: the script names it then
         // (also for tables that already have audio, so the list shows it).
-        entry.rom = game
-            .rom
-            .clone()
-            .or_else(|| script.as_deref().and_then(vpx::rom_name));
+        // A VPMU table's script is trusted first: its set was named by
+        // vpmu-patcher, while Popper's may still be the old PinMAME set.
+        let script_rom = script.as_deref().and_then(vpx::rom_name);
+        entry.rom = if entry.vpmu {
+            script_rom.or_else(|| game.rom.clone())
+        } else {
+            game.rom.clone().or(script_rom)
+        };
         if !opts.force {
             if let Some(found) = popper::existing_audio(media, &game.name) {
                 if opts.changed {
@@ -386,7 +396,9 @@ pub fn plan(db: &Db, cache: &Cache, opts: &Options) -> Result<Vec<Entry>> {
 /// Whether `a` was last modified before `b`.
 fn older_than(a: &Path, b: &Path) -> bool {
     let t = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    matches!((t(a), t(b)), (Some(x), Some(y)) if x < y)
+    // A table's sidecar script counts as part of it.
+    let side = vpx::sidecar(b).and_then(|s| t(&s));
+    matches!((t(a), t(b).max(side)), (Some(x), Some(y)) if x < y)
 }
 
 /// What a table's music came from, as it is now: its ROM zip, or (for music
@@ -1329,8 +1341,8 @@ impl Runner<'_> {
             );
             Outcome::Nothing
         };
-        let vpmu = job.entries[0].vpmu;
-        let mut outcome = if vpmu {
+        let builtin = job.entries.iter().any(|e| e.vpmu_builtin);
+        let mut outcome = if builtin {
             // A blank SPIKE 2 machine opens Stern's Guided Setup and never
             // reaches attract mode: the cabinet's own NVRAM is the way in.
             if nvram.is_none() {
@@ -1339,7 +1351,17 @@ impl Runner<'_> {
                     job.rom
                 );
             }
-            attempt(nvram.as_deref(), false, false, false)
+            // Escape is a service button there: left alone.
+            let o = attempt(nvram.as_deref(), true, false, false);
+            if o == Outcome::Nothing && !self.cancelled() {
+                log::info!(
+                    "{}: no music; trying again with Start pressed twice",
+                    job.rom
+                );
+                attempt(nvram.as_deref(), true, true, false)
+            } else {
+                o
+            }
         } else {
             attempt(None, false, false, false)
         };
@@ -1347,7 +1369,7 @@ impl Runner<'_> {
         // reset (Earthshaker) or won't start until a mechanism is
         // calibrated (Bride of Pin-bot): the cabinet's own nvram, copied,
         // gets them going.
-        if outcome == Outcome::Nothing && !vpmu && !self.cancelled() {
+        if outcome == Outcome::Nothing && !builtin && !self.cancelled() {
             if let Some(nv) = &nvram {
                 log::info!(
                     "{}: no music; trying again from a copy of {}",
@@ -1361,7 +1383,7 @@ impl Runner<'_> {
                 }
             }
         }
-        if outcome == Outcome::Nothing && !vpmu && !self.cancelled() {
+        if outcome == Outcome::Nothing && !builtin && !self.cancelled() {
             if let Some(nv) = &nvram {
                 // No Fear ignores the first Start (from the cabinet's
                 // nvram): once more with Start pressed twice. Kept out of
@@ -1398,7 +1420,7 @@ impl Runner<'_> {
                 outcome = Outcome::Recorded;
             }
         }
-        if outcome == Outcome::Nothing && !vpmu && !self.cancelled() {
+        if outcome == Outcome::Nothing && !builtin && !self.cancelled() {
             // The service key that skips WPC's factory-reset messages puts
             // some machines (Bally 6803: Special Force) into a test mode
             // where coins and Start do nothing: once without it.
@@ -1672,14 +1694,11 @@ impl Runner<'_> {
             .map(vpx::start_switches)
             .unwrap_or_default();
         let dips = script.as_deref().map(vpx::dip_switches).unwrap_or_default();
-        let vpmu = job.entries[0].vpmu;
+        // A ROM shared by a patched and an unpatched table is VPMU's.
+        let vpmu = job.entries.iter().any(|e| e.vpmu);
         // SPIKE 2's and Pulp Fiction's system scripts are inside VPMU's
         // plugin (any on disk is a stub): their switches are known here.
-        let builtin = vpmu
-            && script
-                .as_deref()
-                .and_then(vpx::core_script_name)
-                .is_none_or(|n| vpmu::builtin_core_script(&n));
+        let builtin = job.entries.iter().any(|e| e.vpmu_builtin);
         let cabinet = if builtin {
             vpmu::cabinet(&job.rom).unwrap_or_default()
         } else {

@@ -627,9 +627,11 @@ pub fn run(
     let Some(zip) = find_zip(&game, rom_dirs) else {
         return Err(NotStarted::NoRom.into());
     };
-    let in_place = in_place_dir(&zip);
-    if in_place.is_none() {
-        copy_into(&zip, &roms)?;
+    // Big sets (and their folders) read where they are; the rest copied.
+    let mut big: Vec<(PathBuf, String)> = Vec::new();
+    match in_place_dir(&zip) {
+        Some(dir) => big.push((zip.clone(), dir)),
+        None => copy_into(&zip, &roms)?,
     }
     if let Some(nv) = nvram {
         // A copy of the cabinet's own nvram, so the machine skips its
@@ -712,20 +714,6 @@ pub fn run(
         audio.reserve(SAMPLE_RATE as usize * 2 * (max as usize + 5));
     }
     unsafe { set_config(config) };
-    if let Some(dir) = &in_place {
-        // The scratch roms folder first (parent sets copied there), then
-        // the set's own folder. A build without PinmameSetPath gets a copy.
-        let both = format!("{}{};{dir}", path, "roms");
-        let done = set_path.is_some_and(|f| {
-            std::ffi::CString::new(both.as_str())
-                .is_ok_and(|c| unsafe { f(PINMAME_FILE_TYPE_ROMS, c.as_ptr()) } == 0)
-        });
-        if done {
-            println!("reading {} where it is", zip.display());
-        } else {
-            copy_into(&zip, &roms)?;
-        }
-    }
 
     // A clone needs its parent sets beside it, all the way up the chain.
     // PinmameGetGame only answers once a config is set.
@@ -748,7 +736,10 @@ pub fn run(
             match find_zip(&parent, rom_dirs) {
                 Some(p) => {
                     println!("parent ROM set: {parent}");
-                    copy_into(&p, &roms)?;
+                    match in_place_dir(&p) {
+                        Some(dir) => big.push((p, dir)),
+                        None => copy_into(&p, &roms)?,
+                    }
                 }
                 None => println!(
                     "note: parent ROM set {parent}.zip not found (only needed if {name}.zip is not a full set)"
@@ -758,6 +749,38 @@ pub fn run(
         }
     }
 
+    if !big.is_empty() {
+        // The scratch roms folder first (the small sets copied there), then
+        // each big set's own folder.
+        let mut list = format!("{path}roms");
+        for (_, dir) in &big {
+            if !list.split(';').any(|d| d.eq_ignore_ascii_case(dir)) {
+                list.push(';');
+                list.push_str(dir);
+            }
+        }
+        let done = set_path.is_some_and(|f| {
+            std::ffi::CString::new(list.as_str())
+                .is_ok_and(|c| unsafe { f(PINMAME_FILE_TYPE_ROMS, c.as_ptr()) } == 0)
+        });
+        for (zip, _) in &big {
+            if done {
+                println!("reading {} where it is", zip.display());
+                continue;
+            }
+            // No PinmameSetPath: a hard link (same drive) costs nothing; a
+            // copy of several GB would outlast the run, so none is made.
+            let dest = roms.join(zip.file_name().context("zip has no name")?);
+            std::fs::hard_link(zip, &dest).with_context(|| {
+                format!(
+                    "{} is too big to copy, and this libpinmame can't read it in place (no PinmameSetPath) nor link it from {}",
+                    zip.display(),
+                    roms.display()
+                )
+            })?;
+            println!("linked {} into the scratch folder", zip.display());
+        }
+    }
     unsafe {
         set_handle_keyboard(1);
         // VPinMAME's "Skip Pinball Startup Test" (on by default): WPC

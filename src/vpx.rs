@@ -7,12 +7,16 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 
-/// The table script: the `CODE` record of `GameStg/GameData`.
+/// `<table>.vbs` beside the table, which VPX runs in place of the script
+/// inside it (vpmu-patcher's sidecars, script fixes).
+pub fn sidecar(vpx: &Path) -> Option<std::path::PathBuf> {
+    Some(vpx.with_extension("vbs")).filter(|p| p.is_file())
+}
+
+/// The table script: its sidecar `.vbs`, else the `CODE` record of
+/// `GameStg/GameData`.
 pub fn read_script(vpx: &Path) -> Result<String> {
-    // VPX runs `<table>.vbs` beside the table in place of the script inside
-    // it (vpmu-patcher's sidecars, script fixes).
-    let sidecar = vpx.with_extension("vbs");
-    if sidecar.is_file() {
+    if let Some(sidecar) = sidecar(vpx) {
         let bytes =
             std::fs::read(&sidecar).with_context(|| format!("reading {}", sidecar.display()))?;
         return Ok(bytes.iter().map(|&b| b as char).collect());

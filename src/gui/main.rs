@@ -378,8 +378,12 @@ impl App {
                     matches!(e.status, Status::Todo) && !e.from_table() && e.pin.is_none() && !e.vpmu
                 });
                 let vpmu_dll = record::find_vpmu(&emus, None);
-                if let Some(d) = &vpmu_dll {
-                    log::info!("VPMU: {}", d.display());
+                match &vpmu_dll {
+                    Some(d) => log::info!("VPMU: {}", d.display()),
+                    None if entries.iter().any(|e| e.vpmu && matches!(e.status, Status::Todo)) => {
+                        log::warn!("VPMU tables to record, but VPMU's vpmu64.dll wasn't found (install VPMU into VPX 10.9)")
+                    }
+                    None => {}
                 }
                 if dll.is_none() && roms_to_record && settings.dll.is_none() {
                     match vp_audio_extract::pinmame_download::ensure(&cache_dir, Some(&*c)) {
@@ -801,7 +805,9 @@ impl App {
     /// Whether any table would be recorded from its ROM (libpinmame is
     /// needed only then).
     fn needs_dll(&self) -> bool {
-        self.rows.iter().any(|r| r.entry.rom_zip.is_some())
+        self.rows
+            .iter()
+            .any(|r| r.entry.rom_zip.is_some() && !r.entry.vpmu)
     }
 
     /// What's wrong with libpinmame, if anything.

@@ -29,6 +29,15 @@ pub fn is_vpmu_script(script: &str) -> bool {
     })
 }
 
+/// Whether a VPMU table's system script is one the plugin holds (SPIKE 2,
+/// Pulp Fiction): it loads none from disk, or only a stub of one. The
+/// Chicago Gaming and Pedretti remakes load `WPC.VBS` / `S11.VBS` instead
+/// and behave as those machines do.
+pub fn uses_builtin_script(script: &str) -> bool {
+    is_vpmu_script(script)
+        && crate::vpx::core_script_name(script).is_none_or(|n| builtin_core_script(&n))
+}
+
 /// Whether the system script the table loads, if any, is one VPMU holds
 /// itself (the files on disk are only stubs).
 pub fn builtin_core_script(name: &str) -> bool {
@@ -146,6 +155,20 @@ mod tests {
         // The WPC remakes load WPC.VBS from disk.
         assert!(cabinet("afmr_100").is_none());
         assert!(cabinet("mmr_300").is_none());
+    }
+
+    #[test]
+    fn builtin_or_wpc() {
+        let spike = "Set Controller = CreateObject(\"VPMU.Controller\") : Controller.GameName = cGameName\n";
+        assert!(uses_builtin_script(spike));
+        assert!(uses_builtin_script(
+            "LoadVPMALT \"\", \"spike2.vbs\", 3.61\n"
+        ));
+        let afm = "Function VPMUController() : Set VPMUController = CreateObject(\"VPMU.Controller\") : End Function\nLoadVPMALT \"\", \"WPC.VBS\", 3.60\n";
+        assert!(!uses_builtin_script(afm));
+        assert!(!uses_builtin_script(
+            "LoadVPM \"01560000\", \"WPC.VBS\", 3.26\n"
+        ));
     }
 
     #[test]
