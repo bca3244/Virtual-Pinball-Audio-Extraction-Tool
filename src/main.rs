@@ -178,9 +178,8 @@ fn main() {
         matches!(cli.command, Cmd::FetchPinmame),
     );
     // Asked alongside the work, told at the end (never waited for long).
-    let check = (!cli.no_update_check && !update::disabled_by_env()).then(|| {
-        update::spawn(data_dir, || {})
-    });
+    let check = (!cli.no_update_check && !update::disabled_by_env())
+        .then(|| update::spawn(data_dir, || {}));
     let result = run(cli);
     if let Some(rx) = check {
         if let Ok(Some(u)) = rx.recv_timeout(std::time::Duration::from_secs(2)) {
@@ -282,8 +281,15 @@ fn run(cli: Cli) -> Result<()> {
                 Some(&cache.dir),
             );
             let roms_to_record = entries.iter().any(|e| {
-                matches!(e.status, record::Status::Todo) && !e.from_table() && e.pin.is_none()
+                matches!(e.status, record::Status::Todo)
+                    && !e.from_table()
+                    && e.pin.is_none()
+                    && !e.vpmu
             });
+            let vpmu_dll = record::find_vpmu(&emus, opts.vpx_dir.as_deref());
+            if let Some(d) = &vpmu_dll {
+                log::info!("VPMU: {}", d.display());
+            }
             if dll.is_none() && roms_to_record && pinmame_dll.is_none() && !no_download {
                 match pinmame_download::ensure(&cache.dir, None) {
                     Ok(d) => dll = Some(d),
@@ -309,6 +315,7 @@ fn run(cli: Cli) -> Result<()> {
                 cache: &cache,
                 opts: &opts,
                 dll,
+                vpmu_dll,
                 ffmpeg,
                 // More emulators than cores all fall behind real time.
                 parallel: parallel
@@ -386,8 +393,13 @@ mod tests {
             Cmd::FetchPinmame
         ));
         assert!(matches!(
-            Cli::try_parse_from(["x", "record", "--no-download"]).unwrap().command,
-            Cmd::Record { no_download: true, .. }
+            Cli::try_parse_from(["x", "record", "--no-download"])
+                .unwrap()
+                .command,
+            Cmd::Record {
+                no_download: true,
+                ..
+            }
         ));
     }
 }

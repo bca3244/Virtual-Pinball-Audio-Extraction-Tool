@@ -227,6 +227,7 @@ type SetConfigFn = unsafe extern "C" fn(*const Config);
 type RunFn = unsafe extern "C" fn(*const c_char) -> c_int;
 type IntFn = unsafe extern "C" fn() -> c_int;
 type SetIntFn = unsafe extern "C" fn(c_int);
+type SetPathFn = unsafe extern "C" fn(c_int, *const c_char) -> c_int;
 type SetSwitchFn = unsafe extern "C" fn(c_int, c_int);
 
 /// Switch numbers handed to PinMAME: core scripts use 0 and negative ones
@@ -517,7 +518,10 @@ fn load(dll: &Path) -> Result<Library> {
     const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
     let abs = std::path::absolute(dll)?;
     let strict = unsafe {
-        WinLib::load_with_flags(&abs, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)
+        WinLib::load_with_flags(
+            &abs,
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
     };
     let lib = match strict {
         Ok(l) => l,
@@ -526,12 +530,14 @@ fn load(dll: &Path) -> Result<Library> {
                 "loading {} with its own folder and System32 only failed ({e}); trying the wider DLL search",
                 abs.display()
             );
-            unsafe { WinLib::load_with_flags(&abs, LOAD_WITH_ALTERED_SEARCH_PATH) }.with_context(|| {
-                format!(
-                    "loading {} (it needs the Microsoft Visual C++ x64 runtime installed)",
-                    abs.display()
-                )
-            })?
+            unsafe { WinLib::load_with_flags(&abs, LOAD_WITH_ALTERED_SEARCH_PATH) }.with_context(
+                || {
+                    format!(
+                        "loading {} (it needs the Microsoft Visual C++ x64 runtime installed)",
+                        abs.display()
+                    )
+                },
+            )?
         }
     };
     Ok(lib.into())
@@ -540,6 +546,25 @@ fn load(dll: &Path) -> Result<Library> {
 #[cfg(not(windows))]
 fn load(dll: &Path) -> Result<Library> {
     unsafe { Library::new(dll) }.with_context(|| format!("loading {}", dll.display()))
+}
+
+/// A set this big (VPMU's SPIKE 2 sets are 2-5 GB) is read where it is,
+/// not copied into the scratch folder.
+const READ_IN_PLACE: u64 = 256 << 20;
+
+/// `PinmameSetPath`'s file type for ROMs.
+const PINMAME_FILE_TYPE_ROMS: c_int = 0;
+
+/// The folder to read `zip` from where it is: a big set, in an ASCII
+/// folder (PinMAME's file calls are ANSI).
+fn in_place_dir(zip: &Path) -> Option<String> {
+    let size = std::fs::metadata(zip).ok()?.len();
+    if size < READ_IN_PLACE {
+        return None;
+    }
+    let dir = std::path::absolute(zip.parent()?).ok()?;
+    let dir = dir.to_str()?.to_string();
+    (dir.is_ascii() && !dir.contains(';') && dir.len() < PINMAME_MAX_PATH / 2).then_some(dir)
 }
 
 fn copy_into(zip: &Path, roms: &Path) -> Result<()> {
@@ -602,7 +627,10 @@ pub fn run(
     let Some(zip) = find_zip(&game, rom_dirs) else {
         return Err(NotStarted::NoRom.into());
     };
-    copy_into(&zip, &roms)?;
+    let in_place = in_place_dir(&zip);
+    if in_place.is_none() {
+        copy_into(&zip, &roms)?;
+    }
     if let Some(nv) = nvram {
         // A copy of the cabinet's own nvram, so the machine skips its
         // factory reset. The original is only read.
@@ -657,6 +685,9 @@ pub fn run(
     let get_game = unsafe { lib.get::<GetGameFn>(b"PinmameGetGame\0") }
         .ok()
         .map(|s| *s);
+    let set_path = unsafe { lib.get::<SetPathFn>(b"PinmameSetPath\0") }
+        .ok()
+        .map(|s| *s);
 
     let mut vpm_path = [0u8; PINMAME_MAX_PATH];
     vpm_path[..path.len()].copy_from_slice(path.as_bytes());
@@ -681,6 +712,20 @@ pub fn run(
         audio.reserve(SAMPLE_RATE as usize * 2 * (max as usize + 5));
     }
     unsafe { set_config(config) };
+    if let Some(dir) = &in_place {
+        // The scratch roms folder first (parent sets copied there), then
+        // the set's own folder. A build without PinmameSetPath gets a copy.
+        let both = format!("{}{};{dir}", path, "roms");
+        let done = set_path.is_some_and(|f| {
+            std::ffi::CString::new(both.as_str())
+                .is_ok_and(|c| unsafe { f(PINMAME_FILE_TYPE_ROMS, c.as_ptr()) } == 0)
+        });
+        if done {
+            println!("reading {} where it is", zip.display());
+        } else {
+            copy_into(&zip, &roms)?;
+        }
+    }
 
     // A clone needs its parent sets beside it, all the way up the chain.
     // PinmameGetGame only answers once a config is set.

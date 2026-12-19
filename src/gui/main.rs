@@ -375,8 +375,12 @@ impl App {
                 let mut dll =
                     record::find_pinmame(settings.dll.as_deref(), &emus, None, Some(&cache_dir));
                 let roms_to_record = entries.iter().any(|e| {
-                    matches!(e.status, Status::Todo) && !e.from_table() && e.pin.is_none()
+                    matches!(e.status, Status::Todo) && !e.from_table() && e.pin.is_none() && !e.vpmu
                 });
+                let vpmu_dll = record::find_vpmu(&emus, None);
+                if let Some(d) = &vpmu_dll {
+                    log::info!("VPMU: {}", d.display());
+                }
                 if dll.is_none() && roms_to_record && settings.dll.is_none() {
                     match vp_audio_extract::pinmame_download::ensure(&cache_dir, Some(&*c)) {
                         Ok(d) => dll = Some(d),
@@ -410,6 +414,7 @@ impl App {
                     cache: &cache,
                     opts: &opts,
                     dll,
+                    vpmu_dll,
                     ffmpeg,
                     parallel,
                     cancel: Some(&c),

@@ -9,6 +9,14 @@ use std::path::Path;
 
 /// The table script: the `CODE` record of `GameStg/GameData`.
 pub fn read_script(vpx: &Path) -> Result<String> {
+    // VPX runs `<table>.vbs` beside the table in place of the script inside
+    // it (vpmu-patcher's sidecars, script fixes).
+    let sidecar = vpx.with_extension("vbs");
+    if sidecar.is_file() {
+        let bytes =
+            std::fs::read(&sidecar).with_context(|| format!("reading {}", sidecar.display()))?;
+        return Ok(bytes.iter().map(|&b| b as char).collect());
+    }
     let mut cf = cfb::open(vpx).with_context(|| format!("opening {}", vpx.display()))?;
     let mut stream = cf
         .open_stream("/GameStg/GameData")
@@ -856,6 +864,22 @@ pub fn start_switches(script: &str) -> Vec<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidecar_script_wins() {
+        let d = tempfile::tempdir().unwrap();
+        let t = d.path().join("Deadpool (Original 2021).vpx");
+        std::fs::write(&t, b"not a compound file").unwrap();
+        assert!(read_script(&t).is_err());
+        std::fs::write(
+            t.with_extension("vbs"),
+            b"Const cGameName = \"dpool_116\"\r\nSet Controller = CreateObject(\"VPMU.Controller\")\r\n",
+        )
+        .unwrap();
+        let s = read_script(&t).unwrap();
+        assert_eq!(rom_name(&s).as_deref(), Some("dpool_116"));
+        assert!(crate::vpmu::is_vpmu_script(&s));
+    }
 
     #[test]
     fn scoped_and_hex_consts() {

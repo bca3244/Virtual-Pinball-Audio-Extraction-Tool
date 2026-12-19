@@ -7,7 +7,7 @@
 use crate::encode::{self, Format};
 use crate::popper::{self, Db, Emulator, Game};
 use crate::state::{self, Cache};
-use crate::{backup, capture, pinmame, sources, vpx, wav};
+use crate::{backup, capture, pinmame, sources, vpmu, vpx, wav};
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
@@ -62,6 +62,9 @@ pub struct Entry {
     /// The music source chosen for it by hand ([`sources::Choice::id`]):
     /// used ahead of its ROM and of the sources found by themselves.
     pub pin: Option<String>,
+    /// Its table runs on VPMU (SPIKE 2, Chicago Gaming, Pedretti): recorded
+    /// with VPMU's emulator, not PinMAME's (see [`crate::vpmu`]).
+    pub vpmu: bool,
 }
 
 impl Entry {
@@ -185,6 +188,17 @@ pub fn find_pinmame(
         .or_else(|| data_dir.and_then(crate::pinmame_download::installed))
 }
 
+/// VPMU's emulator (see [`vpmu::find_dll`]), looked for beside every
+/// Visual Pinball Popper knows.
+pub fn find_vpmu(emus: &[Emulator], vpx_dir: Option<&Path>) -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for emu in emus.iter().filter(|e| e.is_visual_pinball()) {
+        dirs.extend(vpx_dirs(emu, vpx_dir));
+    }
+    dirs.push(PathBuf::from(DEFAULT_VPX_DIR));
+    vpmu::find_dll(&dedupe(dirs))
+}
+
 fn table_path(emu: &Emulator, game: &Game) -> Option<PathBuf> {
     let file = Path::new(&game.file_name);
     let mut p = if file.is_absolute() {
@@ -250,6 +264,7 @@ pub fn plan(db: &Db, cache: &Cache, opts: &Options) -> Result<Vec<Entry>> {
             replace: opts.force,
             existing: None,
             pin: None,
+            vpmu: false,
         };
         let Some(media) = emu.media_dir.as_deref() else {
             entry.status = Status::NoMediaDir;
@@ -262,6 +277,7 @@ pub fn plan(db: &Db, cache: &Cache, opts: &Options) -> Result<Vec<Entry>> {
                 .map_err(|e| log::debug!("{}: {e:#}", t.display()))
                 .ok()
         });
+        entry.vpmu = script.as_deref().is_some_and(vpmu::is_vpmu_script);
         // Popper's ROM field is often empty: the script names it then
         // (also for tables that already have audio, so the list shows it).
         entry.rom = game
@@ -568,7 +584,12 @@ fn rom_fingerprint(
     script: Option<&str>,
     opts: &Options,
 ) -> String {
-    let base = state::fingerprint(zip, nvram);
+    let mut base = state::fingerprint(zip, nvram);
+    if e.vpmu {
+        // Recorded with another emulator: an earlier verdict (PinMAME
+        // didn't know the set) doesn't hold.
+        base.push_str("+vpmu");
+    }
     let Some(table) = e.table.as_deref().filter(|t| t.is_file()) else {
         return base;
     };
@@ -690,7 +711,8 @@ pub struct WorkerArgs {
 /// returns the exit code. The caller must end the process straight after
 /// (see [`terminate`]): the emulator is still running.
 pub fn worker_main(a: &WorkerArgs) -> i32 {
-    let timeline = if a.slow {
+    // VPMU's machines boot Linux first: attract mode can take 30 s.
+    let timeline = if a.slow || crate::vpmu::is_vpmu_dll(&a.dll) {
         capture::Timeline::SLOW
     } else {
         capture::Timeline::NORMAL
@@ -978,6 +1000,8 @@ pub struct Runner<'a> {
     pub opts: &'a Options,
     /// libpinmame: needed only for ROM recordings.
     pub dll: Option<PathBuf>,
+    /// VPMU's emulator, for the tables that run on it.
+    pub vpmu_dll: Option<PathBuf>,
     pub ffmpeg: Option<PathBuf>,
     pub parallel: usize,
     /// Set to stop: no new recordings start, running ones are killed.
@@ -1305,12 +1329,25 @@ impl Runner<'_> {
             );
             Outcome::Nothing
         };
-        let mut outcome = attempt(None, false, false, false);
+        let vpmu = job.entries[0].vpmu;
+        let mut outcome = if vpmu {
+            // A blank SPIKE 2 machine opens Stern's Guided Setup and never
+            // reaches attract mode: the cabinet's own NVRAM is the way in.
+            if nvram.is_none() {
+                log::info!(
+                    "{}: no saved NVRAM for this VPMU set (play the table once in VPX so VPMU keeps one); trying from a blank machine",
+                    job.rom
+                );
+            }
+            attempt(nvram.as_deref(), false, false, false)
+        } else {
+            attempt(None, false, false, false)
+        };
         // From a blank nvram some machines never get past their factory
         // reset (Earthshaker) or won't start until a mechanism is
         // calibrated (Bride of Pin-bot): the cabinet's own nvram, copied,
         // gets them going.
-        if outcome == Outcome::Nothing && !self.cancelled() {
+        if outcome == Outcome::Nothing && !vpmu && !self.cancelled() {
             if let Some(nv) = &nvram {
                 log::info!(
                     "{}: no music; trying again from a copy of {}",
@@ -1324,7 +1361,7 @@ impl Runner<'_> {
                 }
             }
         }
-        if outcome == Outcome::Nothing && !self.cancelled() {
+        if outcome == Outcome::Nothing && !vpmu && !self.cancelled() {
             if let Some(nv) = &nvram {
                 // No Fear ignores the first Start (from the cabinet's
                 // nvram): once more with Start pressed twice. Kept out of
@@ -1361,7 +1398,7 @@ impl Runner<'_> {
                 outcome = Outcome::Recorded;
             }
         }
-        if outcome == Outcome::Nothing && !self.cancelled() {
+        if outcome == Outcome::Nothing && !vpmu && !self.cancelled() {
             // The service key that skips WPC's factory-reset messages puts
             // some machines (Bally 6803: Special Force) into a test mode
             // where coins and Start do nothing: once without it.
@@ -1595,10 +1632,12 @@ impl Runner<'_> {
                 }
             }
         }
-        if let Some(v) = &self.opts.vpx_dir {
-            dirs.push(v.join("Scripts"));
+        for e in &job.entries {
+            for v in vpx_dirs(&e.emu, self.opts.vpx_dir.as_deref()) {
+                dirs.push(v.join("Scripts"));
+            }
         }
-        dirs.iter().find_map(|d| {
+        dedupe(dirs).iter().find_map(|d| {
             std::fs::read_dir(d).ok()?.flatten().find_map(|e| {
                 let f = e.file_name();
                 f.to_string_lossy()
@@ -1633,11 +1672,30 @@ impl Runner<'_> {
             .map(vpx::start_switches)
             .unwrap_or_default();
         let dips = script.as_deref().map(vpx::dip_switches).unwrap_or_default();
-        let cabinet = script
-            .as_deref()
-            .and_then(|s| self.core_script(job, s))
-            .map(|core| vpx::cabinet_switches(&core))
-            .unwrap_or_default();
+        let vpmu = job.entries[0].vpmu;
+        // SPIKE 2's and Pulp Fiction's system scripts are inside VPMU's
+        // plugin (any on disk is a stub): their switches are known here.
+        let builtin = vpmu
+            && script
+                .as_deref()
+                .and_then(vpx::core_script_name)
+                .is_none_or(|n| vpmu::builtin_core_script(&n));
+        let cabinet = if builtin {
+            vpmu::cabinet(&job.rom).unwrap_or_default()
+        } else {
+            script
+                .as_deref()
+                .and_then(|s| self.core_script(job, s))
+                .map(|core| vpx::cabinet_switches(&core))
+                .unwrap_or_default()
+        };
+        let dll = if vpmu {
+            self.vpmu_dll.as_deref().context(
+                "this table runs on VPMU, and VPMU's vpmu64.dll wasn't found (install VPMU into VPX)",
+            )?
+        } else {
+            self.dll.as_deref().context("libpinmame not found")?
+        };
         let exe = std::env::current_exe().context("finding this exe")?;
         let mut cmd = Command::new(exe);
         cmd.arg("worker")
@@ -1661,7 +1719,7 @@ impl Runner<'_> {
                     .map_or("off".to_string(), |l| l.to_string()),
             )
             .arg("--dll")
-            .arg(self.dll.as_deref().context("libpinmame not found")?);
+            .arg(dll);
         if no_escape {
             cmd.arg("--no-escape");
         }
@@ -1976,6 +2034,7 @@ mod tests {
             cache: &cache,
             opts: &opts(&roms),
             dll: None,
+            vpmu_dll: None,
             ffmpeg: None,
             parallel: 1,
             cancel: None,

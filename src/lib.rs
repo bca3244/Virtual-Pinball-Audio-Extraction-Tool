@@ -14,6 +14,7 @@ pub mod record;
 pub mod sources;
 pub mod state;
 pub mod update;
+pub mod vpmu;
 pub mod vpx;
 pub mod wav;
 
