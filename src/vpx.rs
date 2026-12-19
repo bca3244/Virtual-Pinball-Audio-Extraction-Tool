@@ -130,7 +130,15 @@ fn assigned_name(script: &str, key: &str) -> Option<String> {
             continue;
         }
         let lower = line.to_ascii_lowercase();
-        let Some(at) = lower.find(key) else {
+        // A whole name: `cGameName`, never the end of `B2ScGameName`.
+        let word = |at: usize| {
+            !key.starts_with(|c: char| c.is_ascii_alphanumeric())
+                || !lower[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        };
+        let Some(at) = lower.match_indices(key).map(|(i, _)| i).find(|&i| word(i)) else {
             continue;
         };
         let rest = &line[at + key.len()..];
@@ -905,6 +913,11 @@ mod tests {
         assert_eq!(rom_name(w).as_deref(), Some("afm_113b"));
         let both = "Controller.GameName = \"x_1\"\nConst cGameName=\"y_2\"\n";
         assert_eq!(rom_name(both).as_deref(), Some("y_2"));
+        // The backglass's name comes first in VPMU's remake tables.
+        let b2s = "Const B2ScGameName = \"afm_113b\"\r\nConst cGameName = \"afmr_100\"\r\n";
+        assert_eq!(rom_name(b2s).as_deref(), Some("afmr_100"));
+        let one = "Const B2ScGameName = \"afm_113b\" : Const cGameName = \"afmr_100\"\n";
+        assert_eq!(rom_name(one).as_deref(), Some("afmr_100"));
     }
 
     #[test]
