@@ -362,7 +362,12 @@ pub fn table_key(table: &Path) -> String {
 /// The table file (size and date), what it has to look in, and the
 /// recorder version: a "nothing found" verdict holds while these do.
 pub fn table_fingerprint(table: &Path, sources: &str) -> String {
-    let h = Sha1::digest(format!("{};{sources};v{RECORDER_VERSION}", describe(table)).as_bytes());
+    // Its sidecar script too, when it has one: VPX runs that instead.
+    let side = crate::vpx::sidecar(table)
+        .map(|s| format!(";{}", describe(&s)))
+        .unwrap_or_default();
+    let h =
+        Sha1::digest(format!("{}{side};{sources};v{RECORDER_VERSION}", describe(table)).as_bytes());
     h.iter().map(|b| format!("{b:02x}")).collect()
 }
 

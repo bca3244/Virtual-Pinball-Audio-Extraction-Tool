@@ -316,6 +316,35 @@ pub fn existing_audio(media_dir: &Path, game_name: &str) -> Option<PathBuf> {
 /// Puts `clip` in place as `<media>\Audio\<GameName>.<ext>`: written beside
 /// it under a name Popper ignores, then renamed, so Popper never sees half a
 /// file. Refuses to replace an existing file unless `force`.
+/// Also gives the table its audio where VPX 10.9's own frontend (and other
+/// standalone frontends) look: `<table folder>\medias\(Audio) <table>.<ext>`.
+/// Only when the table has no `(Audio)` media there yet: `None` then.
+pub fn install_table_media(clip: &Path, table: &Path) -> Result<Option<PathBuf>> {
+    let ext = clip.extension().and_then(|e| e.to_str()).unwrap_or("mp3");
+    let (Some(dir), Some(stem)) = (table.parent(), table.file_stem().and_then(|s| s.to_str()))
+    else {
+        bail!("{} has no folder or name", table.display());
+    };
+    let medias = dir.join("medias");
+    let name = |e: &str| medias.join(format!("(Audio) {stem}.{e}"));
+    if AUDIO_EXTS.iter().any(|e| name(e).is_file()) {
+        return Ok(None);
+    }
+    std::fs::create_dir_all(&medias).with_context(|| format!("creating {}", medias.display()))?;
+    let dest = name(ext);
+    let part = medias.join(format!("(Audio) {stem}.{ext}.vpae-part"));
+    let r = std::fs::copy(clip, &part)
+        .with_context(|| format!("writing {}", part.display()))
+        .and_then(|_| {
+            std::fs::rename(&part, &dest)
+                .with_context(|| format!("renaming {} to {}", part.display(), dest.display()))
+        });
+    if r.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    r.map(|()| Some(dest))
+}
+
 pub fn install(clip: &Path, media_dir: &Path, game_name: &str, force: bool) -> Result<PathBuf> {
     let ext = clip.extension().and_then(|e| e.to_str()).unwrap_or("mp3");
     if !valid_game_name(game_name) {
@@ -377,6 +406,32 @@ pub fn valid_game_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_media_beside_the_table() {
+        let d = tempfile::tempdir().unwrap();
+        let clip = d.path().join("clip.mp3");
+        std::fs::write(&clip, b"mp3").unwrap();
+        let t = d.path().join("Deadpool (Original 2021).vpx");
+        std::fs::write(&t, b"").unwrap();
+        let m = install_table_media(&clip, &t).unwrap().unwrap();
+        assert_eq!(
+            m,
+            d.path()
+                .join("medias")
+                .join("(Audio) Deadpool (Original 2021).mp3")
+        );
+        assert_eq!(std::fs::read(&m).unwrap(), b"mp3");
+        // One already there (any format) is left alone.
+        std::fs::remove_file(&m).unwrap();
+        let ogg = d
+            .path()
+            .join("medias")
+            .join("(Audio) Deadpool (Original 2021).ogg");
+        std::fs::write(&ogg, b"ogg").unwrap();
+        assert_eq!(install_table_media(&clip, &t).unwrap(), None);
+        assert!(!m.exists());
+    }
 
     fn db() -> Db {
         let c = Connection::open_in_memory().unwrap();

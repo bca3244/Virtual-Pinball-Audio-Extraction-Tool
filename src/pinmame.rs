@@ -227,6 +227,7 @@ type SetConfigFn = unsafe extern "C" fn(*const Config);
 type RunFn = unsafe extern "C" fn(*const c_char) -> c_int;
 type IntFn = unsafe extern "C" fn() -> c_int;
 type SetIntFn = unsafe extern "C" fn(c_int);
+type SetPathFn = unsafe extern "C" fn(c_int, *const c_char) -> c_int;
 type SetSwitchFn = unsafe extern "C" fn(c_int, c_int);
 
 /// Switch numbers handed to PinMAME: core scripts use 0 and negative ones
@@ -517,7 +518,10 @@ fn load(dll: &Path) -> Result<Library> {
     const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
     let abs = std::path::absolute(dll)?;
     let strict = unsafe {
-        WinLib::load_with_flags(&abs, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)
+        WinLib::load_with_flags(
+            &abs,
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
     };
     let lib = match strict {
         Ok(l) => l,
@@ -526,12 +530,14 @@ fn load(dll: &Path) -> Result<Library> {
                 "loading {} with its own folder and System32 only failed ({e}); trying the wider DLL search",
                 abs.display()
             );
-            unsafe { WinLib::load_with_flags(&abs, LOAD_WITH_ALTERED_SEARCH_PATH) }.with_context(|| {
-                format!(
-                    "loading {} (it needs the Microsoft Visual C++ x64 runtime installed)",
-                    abs.display()
-                )
-            })?
+            unsafe { WinLib::load_with_flags(&abs, LOAD_WITH_ALTERED_SEARCH_PATH) }.with_context(
+                || {
+                    format!(
+                        "loading {} (it needs the Microsoft Visual C++ x64 runtime installed)",
+                        abs.display()
+                    )
+                },
+            )?
         }
     };
     Ok(lib.into())
@@ -540,6 +546,25 @@ fn load(dll: &Path) -> Result<Library> {
 #[cfg(not(windows))]
 fn load(dll: &Path) -> Result<Library> {
     unsafe { Library::new(dll) }.with_context(|| format!("loading {}", dll.display()))
+}
+
+/// A set this big (VPMU's SPIKE 2 sets are 2-5 GB) is read where it is,
+/// not copied into the scratch folder.
+const READ_IN_PLACE: u64 = 256 << 20;
+
+/// `PinmameSetPath`'s file type for ROMs.
+const PINMAME_FILE_TYPE_ROMS: c_int = 0;
+
+/// The folder to read `zip` from where it is: a big set, in an ASCII
+/// folder (PinMAME's file calls are ANSI).
+fn in_place_dir(zip: &Path) -> Option<String> {
+    let size = std::fs::metadata(zip).ok()?.len();
+    if size < READ_IN_PLACE {
+        return None;
+    }
+    let dir = std::path::absolute(zip.parent()?).ok()?;
+    let dir = dir.to_str()?.to_string();
+    (dir.is_ascii() && !dir.contains(';') && dir.len() < PINMAME_MAX_PATH / 2).then_some(dir)
 }
 
 fn copy_into(zip: &Path, roms: &Path) -> Result<()> {
@@ -602,7 +627,12 @@ pub fn run(
     let Some(zip) = find_zip(&game, rom_dirs) else {
         return Err(NotStarted::NoRom.into());
     };
-    copy_into(&zip, &roms)?;
+    // Big sets (and their folders) read where they are; the rest copied.
+    let mut big: Vec<(PathBuf, String)> = Vec::new();
+    match in_place_dir(&zip) {
+        Some(dir) => big.push((zip.clone(), dir)),
+        None => copy_into(&zip, &roms)?,
+    }
     if let Some(nv) = nvram {
         // A copy of the cabinet's own nvram, so the machine skips its
         // factory reset. The original is only read.
@@ -657,6 +687,9 @@ pub fn run(
     let get_game = unsafe { lib.get::<GetGameFn>(b"PinmameGetGame\0") }
         .ok()
         .map(|s| *s);
+    let set_path = unsafe { lib.get::<SetPathFn>(b"PinmameSetPath\0") }
+        .ok()
+        .map(|s| *s);
 
     let mut vpm_path = [0u8; PINMAME_MAX_PATH];
     vpm_path[..path.len()].copy_from_slice(path.as_bytes());
@@ -703,7 +736,10 @@ pub fn run(
             match find_zip(&parent, rom_dirs) {
                 Some(p) => {
                     println!("parent ROM set: {parent}");
-                    copy_into(&p, &roms)?;
+                    match in_place_dir(&p) {
+                        Some(dir) => big.push((p, dir)),
+                        None => copy_into(&p, &roms)?,
+                    }
                 }
                 None => println!(
                     "note: parent ROM set {parent}.zip not found (only needed if {name}.zip is not a full set)"
@@ -713,6 +749,38 @@ pub fn run(
         }
     }
 
+    if !big.is_empty() {
+        // The scratch roms folder first (the small sets copied there), then
+        // each big set's own folder.
+        let mut list = format!("{path}roms");
+        for (_, dir) in &big {
+            if !list.split(';').any(|d| d.eq_ignore_ascii_case(dir)) {
+                list.push(';');
+                list.push_str(dir);
+            }
+        }
+        let done = set_path.is_some_and(|f| {
+            std::ffi::CString::new(list.as_str())
+                .is_ok_and(|c| unsafe { f(PINMAME_FILE_TYPE_ROMS, c.as_ptr()) } == 0)
+        });
+        for (zip, _) in &big {
+            if done {
+                println!("reading {} where it is", zip.display());
+                continue;
+            }
+            // No PinmameSetPath: a hard link (same drive) costs nothing; a
+            // copy of several GB would outlast the run, so none is made.
+            let dest = roms.join(zip.file_name().context("zip has no name")?);
+            std::fs::hard_link(zip, &dest).with_context(|| {
+                format!(
+                    "{} is too big to copy, and this libpinmame can't read it in place (no PinmameSetPath) nor link it from {}",
+                    zip.display(),
+                    roms.display()
+                )
+            })?;
+            println!("linked {} into the scratch folder", zip.display());
+        }
+    }
     unsafe {
         set_handle_keyboard(1);
         // VPinMAME's "Skip Pinball Startup Test" (on by default): WPC

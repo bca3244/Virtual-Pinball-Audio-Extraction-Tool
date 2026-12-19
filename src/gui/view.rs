@@ -311,6 +311,8 @@ mod tests {
             replace: false,
             existing: None,
             pin: None,
+            vpmu: false,
+            vpmu_builtin: false,
         }
     }
 

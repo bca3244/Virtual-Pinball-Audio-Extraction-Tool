@@ -7,8 +7,20 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 
-/// The table script: the `CODE` record of `GameStg/GameData`.
+/// `<table>.vbs` beside the table, which VPX runs in place of the script
+/// inside it (vpmu-patcher's sidecars, script fixes).
+pub fn sidecar(vpx: &Path) -> Option<std::path::PathBuf> {
+    Some(vpx.with_extension("vbs")).filter(|p| p.is_file())
+}
+
+/// The table script: its sidecar `.vbs`, else the `CODE` record of
+/// `GameStg/GameData`.
 pub fn read_script(vpx: &Path) -> Result<String> {
+    if let Some(sidecar) = sidecar(vpx) {
+        let bytes =
+            std::fs::read(&sidecar).with_context(|| format!("reading {}", sidecar.display()))?;
+        return Ok(bytes.iter().map(|&b| b as char).collect());
+    }
     let mut cf = cfb::open(vpx).with_context(|| format!("opening {}", vpx.display()))?;
     let mut stream = cf
         .open_stream("/GameStg/GameData")
@@ -118,7 +130,15 @@ fn assigned_name(script: &str, key: &str) -> Option<String> {
             continue;
         }
         let lower = line.to_ascii_lowercase();
-        let Some(at) = lower.find(key) else {
+        // A whole name: `cGameName`, never the end of `B2ScGameName`.
+        let word = |at: usize| {
+            !key.starts_with(|c: char| c.is_ascii_alphanumeric())
+                || !lower[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        };
+        let Some(at) = lower.match_indices(key).map(|(i, _)| i).find(|&i| word(i)) else {
             continue;
         };
         let rest = &line[at + key.len()..];
@@ -858,6 +878,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sidecar_script_wins() {
+        let d = tempfile::tempdir().unwrap();
+        let t = d.path().join("Deadpool (Original 2021).vpx");
+        std::fs::write(&t, b"not a compound file").unwrap();
+        assert!(read_script(&t).is_err());
+        std::fs::write(
+            t.with_extension("vbs"),
+            b"Const cGameName = \"dpool_116\"\r\nSet Controller = CreateObject(\"VPMU.Controller\")\r\n",
+        )
+        .unwrap();
+        let s = read_script(&t).unwrap();
+        assert_eq!(rom_name(&s).as_deref(), Some("dpool_116"));
+        assert!(crate::vpmu::is_vpmu_script(&s));
+    }
+
+    #[test]
     fn scoped_and_hex_consts() {
         let c = consts("Private Const swA = 11\nPublic Const swB=&H10\nConst swC = 3\n");
         assert_eq!((c["swa"], c["swb"], c["swc"]), (11, 16, 3));
@@ -877,6 +913,11 @@ mod tests {
         assert_eq!(rom_name(w).as_deref(), Some("afm_113b"));
         let both = "Controller.GameName = \"x_1\"\nConst cGameName=\"y_2\"\n";
         assert_eq!(rom_name(both).as_deref(), Some("y_2"));
+        // The backglass's name comes first in VPMU's remake tables.
+        let b2s = "Const B2ScGameName = \"afm_113b\"\r\nConst cGameName = \"afmr_100\"\r\n";
+        assert_eq!(rom_name(b2s).as_deref(), Some("afmr_100"));
+        let one = "Const B2ScGameName = \"afm_113b\" : Const cGameName = \"afmr_100\"\n";
+        assert_eq!(rom_name(one).as_deref(), Some("afmr_100"));
     }
 
     #[test]

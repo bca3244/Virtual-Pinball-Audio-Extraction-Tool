@@ -2,6 +2,13 @@
 
 Releases are published automatically when the version in `Cargo.toml` changes.
 
+## 0.4.0
+
+- **VPMU tables**: tables that run on [VPMU](https://github.com/VPMUnleashed/vpmu) (VPX 10.9: Stern SPIKE 2, Chicago Gaming's and Pedretti Gaming's remakes) are recorded with VPMU's own `vpmu64.dll`, found in VPX's `plugins\vpmu` folder. SPIKE 2 machines start from the table's saved NVRAM (a blank one opens Stern's Guided Setup), get coins and Start by title, and their 2-11 GB ROM sets are read where they are, never copied.
+- **Sidecar scripts**: a `<table>.vbs` beside the table (vpmu-patcher's, or a script fix) is read in place of the script inside the `.vpx`, as VPX runs it.
+- **Standalone frontend audio**: each table that gets Popper audio also gets it in its own folder, as `medias\(Audio) <table>.mp3` (the layout VPX 10.9's frontend and other standalone frontends read), when it has none there yet.
+- **ROM name fix**: `cGameName` is matched as a whole name, so a `B2ScGameName` line before it is no longer taken for the ROM.
+
 ## 0.3.8
 
 - **New-version notice**: at startup the window and the command line ask GitHub whether a newer full release is out (pre-releases never count) and, if so, say so with a link to its release page. Notify only: nothing is downloaded or installed. GitHub is asked at most once a day (the answer is kept in `data\update-check.txt`), a dismissed notice stays hidden for that version, it never delays startup, and it stays silent when offline. Turn it off with the new Settings checkbox, `--no-update-check`, or `VPAE_NO_UPDATE_CHECK=1`.

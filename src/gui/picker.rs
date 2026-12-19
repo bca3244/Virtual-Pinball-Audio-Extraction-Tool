@@ -364,6 +364,7 @@ impl App {
                         cache: &cache,
                         opts: &o,
                         dll: None,
+                        vpmu_dll: None,
                         ffmpeg: f,
                         parallel: 1,
                         cancel: None,
