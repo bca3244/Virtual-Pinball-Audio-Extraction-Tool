@@ -2,6 +2,11 @@
 
 Releases are published automatically when the version in `Cargo.toml` changes.
 
+## 0.4.1
+
+- **Dungeons & Dragons and Jurassic Park (Stern) on VPMU**: these tables' scripts don't show which switches hold the balls (one translates its switch numbers, the other sets them in a loop), so the game never started and the ROM was marked as having no music. The tool now knows both machines' ball switches by title, and tries a ROM again that was marked that way before.
+- **Tables for VPMU and another emulator**: a script that also names the other emulator's system script (Dungeons & Dragons) is now recognised as a SPIKE 2 machine by its ROM set, so its coin and Start switches are pressed.
+
 ## 0.4.0
 
 - **VPMU tables**: tables that run on [VPMU](https://github.com/VPMUnleashed/vpmu) (VPX 10.9: Stern SPIKE 2, Chicago Gaming's and Pedretti Gaming's remakes) are recorded with VPMU's own `vpmu64.dll`, found in VPX's `plugins\vpmu` folder. SPIKE 2 machines start from the table's saved NVRAM (a blank one opens Stern's Guided Setup), get coins and Start by title, and their 2-11 GB ROM sets are read where they are, never copied.

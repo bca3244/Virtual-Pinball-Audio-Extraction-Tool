@@ -283,7 +283,6 @@ pub fn plan(db: &Db, cache: &Cache, opts: &Options) -> Result<Vec<Entry>> {
                 .ok()
         });
         entry.vpmu = script.as_deref().is_some_and(vpmu::is_vpmu_script);
-        entry.vpmu_builtin = script.as_deref().is_some_and(vpmu::uses_builtin_script);
         // Popper's ROM field is often empty: the script names it then
         // (also for tables that already have audio, so the list shows it).
         // A VPMU table's script is trusted first: its set was named by
@@ -294,6 +293,14 @@ pub fn plan(db: &Db, cache: &Cache, opts: &Options) -> Result<Vec<Entry>> {
         } else {
             game.rom.clone().or(script_rom)
         };
+        // By its set too: a script that can run on another emulator as well
+        // names that one's system script (Dungeons & Dragons).
+        entry.vpmu_builtin = script.as_deref().is_some_and(vpmu::uses_builtin_script)
+            || entry.vpmu
+                && entry
+                    .rom
+                    .as_deref()
+                    .is_some_and(|r| vpmu::cabinet(r).is_some());
         if !opts.force {
             if let Some(found) = popper::existing_audio(media, &game.name) {
                 if opts.changed {
@@ -586,6 +593,18 @@ fn source_table<'a>(
     }
 }
 
+/// A SPIKE 2 machine's ball switches as known by title, for a table whose
+/// script closes none of them itself (a switch it names may be in numbers
+/// of its own).
+fn fallback_balls(rom: &str, script: Option<&str>) -> &'static [i32] {
+    let balls = vpmu::ball_switches(rom);
+    let own = script.map(vpx::start_switches).unwrap_or_default();
+    if own.iter().any(|sw| balls.contains(sw)) {
+        return &[];
+    }
+    balls
+}
+
 /// What a ROM's "no music" verdict holds for: its zip, its nvram and the
 /// music sources of its first table, so adding one (altsound, a PuP pack)
 /// tries the ROM again.
@@ -601,6 +620,13 @@ fn rom_fingerprint(
         // Recorded with another emulator: an earlier verdict (PinMAME
         // didn't know the set) doesn't hold.
         base.push_str("+vpmu");
+    }
+    if e.vpmu_builtin {
+        // Nor does one from before the machine's ball switches were known.
+        let balls = e.rom.as_deref().map(|r| fallback_balls(r, script));
+        if balls.is_some_and(|b| !b.is_empty()) {
+            base.push_str("+balls");
+        }
     }
     let Some(table) = e.table.as_deref().filter(|t| t.is_file()) else {
         return base;
@@ -1688,11 +1714,18 @@ impl Runner<'_> {
             .filter_map(|e| e.table.as_deref())
             .filter(|t| t.is_file())
             .find_map(|t| vpx::read_script(t).ok());
-        let trough = script
+        let mut trough = script
             .as_deref()
             .filter(|_| !bare)
             .map(vpx::start_switches)
             .unwrap_or_default();
+        if !bare && job.entries.iter().any(|e| e.vpmu_builtin) {
+            for &sw in fallback_balls(&job.rom, script.as_deref()) {
+                if !trough.contains(&sw) {
+                    trough.push(sw);
+                }
+            }
+        }
         let dips = script.as_deref().map(vpx::dip_switches).unwrap_or_default();
         // A ROM shared by a patched and an unpatched table is VPMU's.
         let vpmu = job.entries.iter().any(|e| e.vpmu);
@@ -1990,6 +2023,17 @@ mod tests {
             popper_dir: None,
             changed: false,
         }
+    }
+
+    #[test]
+    fn known_balls_only_where_the_script_shows_none() {
+        // Dungeons & Dragons: numbers of the table's own, translated later.
+        let dnd = "With bsTrough\n.InitSwitches Array(1071, 1070, 1069)\nEnd With\n";
+        assert_eq!(fallback_balls("dnd_111h", Some(dnd)).len(), 9);
+        assert_eq!(fallback_balls("dnd_111h", None).len(), 9);
+        let plain = "With bsTrough\n.InitSwitches Array(20, 19, 18, 17, 16)\nEnd With\n";
+        assert!(fallback_balls("dnd_111h", Some(plain)).is_empty());
+        assert!(fallback_balls("godzilla_116h", None).is_empty());
     }
 
     #[test]

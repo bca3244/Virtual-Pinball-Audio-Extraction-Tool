@@ -79,6 +79,26 @@ pub fn cabinet(set: &str) -> Option<CabinetSwitches> {
     })
 }
 
+/// The switches that say where a VPMU machine's balls are at rest (trough
+/// and ball locks), by title, in the service manual's numbers. For tables
+/// whose script doesn't show them: Dungeons & Dragons' uses numbers of its
+/// own that it translates at run time, Jurassic Park's computes them in a
+/// loop. Without them the ROM finds no balls and won't start a game. Empty
+/// for a title not known here.
+pub fn ball_switches(set: &str) -> &'static [i32] {
+    let set = set.to_ascii_lowercase();
+    // A Home Edition is another machine with switches of its own.
+    if set.contains('_') && set.ends_with('e') {
+        return &[];
+    }
+    match set.split('_').next().unwrap_or("") {
+        // Trough, and the balls held behind the dragon.
+        "dnd" => &[15, 16, 17, 18, 19, 20, 45, 46, 47],
+        "jpark" => &[15, 16, 17, 18, 19, 20],
+        _ => &[],
+    }
+}
+
 /// `%APPDATA%\VPinballX\<version>\plugins\vpmu`, newest version first.
 fn appdata_plugin_dirs() -> Vec<PathBuf> {
     let Some(root) = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("VPinballX")) else {
@@ -155,6 +175,14 @@ mod tests {
         // The WPC remakes load WPC.VBS from disk.
         assert!(cabinet("afmr_100").is_none());
         assert!(cabinet("mmr_300").is_none());
+    }
+
+    #[test]
+    fn ball_switches_by_title() {
+        assert_eq!(ball_switches("dnd_111h")[..6], [15, 16, 17, 18, 19, 20]);
+        assert_eq!(ball_switches("JPARK_116H"), [15, 16, 17, 18, 19, 20]);
+        assert!(ball_switches("jpark_105e").is_empty());
+        assert!(ball_switches("godzilla_116h").is_empty());
     }
 
     #[test]
