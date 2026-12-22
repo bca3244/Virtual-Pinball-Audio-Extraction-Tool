@@ -10,8 +10,11 @@
 //! 3. A sound embedded in the .vpx that the script loops (`PlaySound
 //!    "x", -1`).
 //! 4. Music in the table's PuP pack (`PUPVideos\<pack>\<music folder>`).
-//! 5. An embedded sound named like music (theme, bgm, song...).
-//! 6. Only for tables without a ROM: the longest embedded sound or music
+//! 5. Music files inside a VPMU game set's zip (Spooky Pinball's sets hold
+//!    theirs as plain .ogg files, and play them where nothing can record
+//!    them).
+//! 6. An embedded sound named like music (theme, bgm, song...).
+//! 7. Only for tables without a ROM: the longest embedded sound or music
 //!    file that isn't a named sound effect.
 //!
 //! Each is decoded (16-bit PCM directly, anything else with ffmpeg, at most
@@ -53,6 +56,8 @@ pub struct Table<'a> {
     pub has_rom: bool,
     pub vpx_dirs: &'a [PathBuf],
     pub popper_dir: Option<&'a Path>,
+    /// The game set's zip, for a VPMU table: it may hold music files.
+    pub game_zip: Option<&'a Path>,
 }
 
 /// The music found: already cut and normalised, ready to encode.
@@ -78,6 +83,11 @@ enum Src {
         /// The file's extension when stored as a file, None for a WAV
         /// stored as a header plus raw samples.
         ext: Option<String>,
+    },
+    /// An audio file inside a zip, by its full name there.
+    Zipped {
+        zip: PathBuf,
+        name: String,
     },
 }
 
@@ -186,6 +196,7 @@ fn choice_id(c: &Candidate) -> String {
     match &c.src {
         Src::File(p) => format!("file:{}:{}", file_name(p).to_lowercase(), c.size),
         Src::Embedded { name, .. } => format!("vpx:{}:{}", name.to_lowercase(), c.size),
+        Src::Zipped { name, .. } => format!("zip:{}:{}", name.to_lowercase(), c.size),
     }
 }
 
@@ -674,8 +685,129 @@ fn candidates(t: &Table) -> Vec<Candidate> {
         }
     }
 
+    // 5. The game set's own music files.
+    if let Some(zip) = t.game_zip {
+        for (i, z) in zipped_music(zip).into_iter().enumerate() {
+            push(Candidate {
+                what: format!("game music {} in {}", z.name, file_name(zip)),
+                src: Src::Zipped {
+                    zip: zip.to_path_buf(),
+                    name: z.name,
+                },
+                // Kept in order, and trusted unless named as a short piece.
+                score: if z.rank == 0 {
+                    40
+                } else {
+                    79 - i.min(18) as i32
+                },
+                size: z.size,
+                min_len: true,
+            });
+        }
+    }
+
     out.sort_by(|a, b| b.score.cmp(&a.score).then(b.size.cmp(&a.size)));
     out
+}
+
+/// A music file inside a game set's zip.
+struct ZippedMusic {
+    name: String,
+    size: u64,
+    /// 3 for what plays during normal play, 2 for other names that say
+    /// music, 1 for the rest, 0 for short pieces (stingers, endings).
+    rank: u8,
+}
+
+/// The audio files in a zip's music folders, likeliest first. Only the
+/// zip's directory is read, not the (multi-GB) contents.
+fn zipped_music(zip: &Path) -> Vec<ZippedMusic> {
+    let names = std::fs::File::open(zip)
+        .map_err(anyhow::Error::from)
+        .and_then(|f| Ok(zip::ZipArchive::new(std::io::BufReader::new(f))?));
+    let mut archive = match names {
+        Ok(a) => a,
+        Err(e) => {
+            log::debug!("{}: {e:#}", zip.display());
+            return Vec::new();
+        }
+    };
+    // By name first: opening an entry seeks to it in the zip.
+    let wanted: Vec<usize> = (0..archive.len())
+        .filter(|&i| {
+            archive
+                .name_for_index(i)
+                .and_then(|n| n.ok())
+                .is_some_and(|n| is_audio(Path::new(&*n)) && in_music_folder(&n))
+        })
+        .collect();
+    let mut out = Vec::new();
+    for i in wanted {
+        let Ok(f) = archive.by_index_raw(i) else {
+            continue;
+        };
+        let Ok(name) = f.name().map(|n| n.into_owned()) else {
+            continue;
+        };
+        if f.is_file() {
+            out.push(ZippedMusic {
+                rank: game_music_rank(&name),
+                name,
+                size: f.size(),
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        b.rank.cmp(&a.rank).then_with(|| {
+            if a.rank >= 2 {
+                // idle_1, idle_2, idle_10: the first is the usual one.
+                (a.name.len(), &a.name).cmp(&(b.name.len(), &b.name))
+            } else {
+                // Nothing in the names to go by: the longest.
+                b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name))
+            }
+        })
+    });
+    out
+}
+
+/// Whether a file in a zip is below a folder named as music.
+fn in_music_folder(name: &str) -> bool {
+    let mut parts: Vec<&str> = name.split(['/', '\\']).collect();
+    parts.pop();
+    parts
+        .iter()
+        .any(|p| has_word(p, &["music", "bgm", "soundtrack*", "songs"]))
+}
+
+/// How likely a game's music file is its main music ([`ZippedMusic::rank`]).
+fn game_music_rank(name: &str) -> u8 {
+    let short = [
+        "sting*",
+        "eob",
+        "end",
+        "ending*",
+        "outro*",
+        "jingle*",
+        "fanfare*",
+        "short",
+        "over",
+        "gameover",
+        "award*",
+        "complete*",
+        "total*",
+        "bonus",
+        "tilt*",
+    ];
+    if has_word(name, &short) || is_callout(name) {
+        0
+    } else if has_word(name, &["idle*", "main*", "theme*", "gameplay*", "normal*"]) {
+        3
+    } else if music_bonus(name) > 0 {
+        2
+    } else {
+        1
+    }
 }
 
 /// What the script says about its music.
@@ -1294,6 +1426,29 @@ fn decode(
             let ff = ffmpeg.context("needs ffmpeg to read it")?;
             with_ffmpeg(ff, p, tmp, cancelled)
         }
+        Src::Zipped { zip, name } => {
+            let mut archive =
+                zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(zip)?))?;
+            let mut f = archive.by_name(name)?;
+            // Only a known audio extension names the temp file (see below).
+            let ext = Path::new(name)
+                .extension()
+                .and_then(|e| e.to_str())
+                .filter(|e| AUDIO_EXT.iter().any(|a| e.eq_ignore_ascii_case(a)))
+                .context("not an audio file")?;
+            let p = tmp.join(format!("zipped.{ext}"));
+            let mut out = std::fs::File::create(&p)?;
+            // Counted while unpacking: the size the zip states may be wrong.
+            let copied = std::io::copy(&mut (&mut f).take(MAX_EMBEDDED + 1), &mut out)?;
+            drop(out);
+            let pcm = if copied > MAX_EMBEDDED {
+                Err(anyhow::anyhow!("it's too large"))
+            } else {
+                decode(table, &Src::File(p.clone()), ffmpeg, tmp, cancelled)
+            };
+            let _ = std::fs::remove_file(&p);
+            pcm
+        }
         Src::Embedded { index, name, ext } => {
             let mut cf = cfb::open(table)?;
             let mut s = cf
@@ -1507,6 +1662,7 @@ End Sub
             has_rom: true,
             vpx_dirs: &dirs,
             popper_dir: None,
+            game_zip: None,
         };
         assert_eq!(altsound_dirs(&t, "lah_113"), vec![alt.join("lah_112")]);
         std::fs::create_dir_all(alt.join("lah_113")).unwrap();
@@ -1675,6 +1831,7 @@ End Sub
             has_rom: false,
             vpx_dirs: &dirs,
             popper_dir: None,
+            game_zip: None,
         };
         let f = find(
             &t,
@@ -1765,6 +1922,7 @@ End Sub
             has_rom: true,
             vpx_dirs: &[],
             popper_dir: None,
+            game_zip: None,
         };
         let f = find(
             &t,
@@ -1777,5 +1935,131 @@ End Sub
         .found
         .unwrap();
         assert!(f.what.contains("TableLoop"), "{}", f.what);
+    }
+
+    fn game_zip(dir: &Path, files: &[(&str, &[u8])]) -> PathBuf {
+        use std::io::Write;
+        let p = dir.join("game_1.zip");
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&p).unwrap());
+        for (i, (name, data)) in files.iter().enumerate() {
+            let method = if i % 2 == 0 {
+                zip::CompressionMethod::Stored
+            } else {
+                zip::CompressionMethod::Deflated
+            };
+            let o = zip::write::SimpleFileOptions::default().compression_method(method);
+            w.start_file(*name, o).unwrap();
+            w.write_all(data).unwrap();
+        }
+        w.finish().unwrap();
+        p
+    }
+
+    #[test]
+    fn game_set_music_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = "game/code/Resources/music/";
+        let names = [
+            "EOB_stinger.ogg",
+            "mystery_end.ogg",
+            "evilAwakens.ogg",
+            "ed_idle_10.ogg",
+            "ed_idle_2.ogg",
+            "ed_idle_1.ogg",
+            "cover.png",
+        ]
+        .map(|n| format!("{m}{n}"));
+        let mut files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x"[..])).collect();
+        files.push(("game/code/Resources/sfx/main_music.ogg", b"x"));
+        let zip = game_zip(dir.path(), &files);
+        let got: Vec<String> = zipped_music(&zip)
+            .iter()
+            .map(|z| z.name.trim_start_matches(m).to_string())
+            .collect();
+        assert_eq!(
+            got[..4],
+            [
+                "ed_idle_1.ogg",
+                "ed_idle_2.ogg",
+                "ed_idle_10.ogg",
+                "evilAwakens.ogg"
+            ]
+        );
+        assert_eq!(got.len(), 6);
+
+        let table = dir.path().join("t.vpx");
+        let mut t = Table {
+            table: &table,
+            script: None,
+            rom: None,
+            has_rom: true,
+            vpx_dirs: &[],
+            popper_dir: None,
+            game_zip: None,
+        };
+        let without = fingerprint(&t);
+        t.game_zip = Some(&zip);
+        assert_ne!(fingerprint(&t), without);
+        // Stingers can be chosen by hand but aren't tried.
+        assert_eq!(usable(&t).len(), 4);
+        assert_eq!(list(&t).len(), 6);
+        // A set that isn't a zip, or holds no music, changes nothing.
+        let bad = dir.path().join("bad.zip");
+        std::fs::write(&bad, b"zip").unwrap();
+        t.game_zip = Some(&bad);
+        assert_eq!(fingerprint(&t), without);
+    }
+
+    #[test]
+    fn game_set_music_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let tone = |hz: f64, secs: usize| {
+            let p = dir.path().join("tone.wav");
+            let samples = (0..22050 * secs)
+                .map(|i| ((i as f64 * hz * std::f64::consts::TAU / 22050.0).sin() * 9000.0) as i16)
+                .collect();
+            wav::write(
+                &p,
+                &wav::Pcm {
+                    samples,
+                    channels: 1,
+                    rate: 22050,
+                },
+            )
+            .unwrap();
+            std::fs::read(&p).unwrap()
+        };
+        // The first is too short to be the music, the next one is taken.
+        let (short, long) = (tone(330.0, 5), tone(440.0, 40));
+        let zip = game_zip(
+            dir.path(),
+            &[("music/idle_1.wav", &short), ("music/idle_2.wav", &long)],
+        );
+        let table = dir.path().join("t.vpx");
+        let t = Table {
+            table: &table,
+            script: None,
+            rom: None,
+            has_rom: true,
+            vpx_dirs: &[],
+            popper_dir: None,
+            game_zip: Some(&zip),
+        };
+        let tmp = dir.path().join("tmp");
+        let finish = capture::Finish::default();
+        let s = find(&t, None, 30, &finish, &tmp, &|| false);
+        assert!(!s.unread);
+        assert_eq!(
+            s.found.unwrap().what,
+            "game music music/idle_2.wav in game_1.zip"
+        );
+        // Chosen by hand, the short one is used too.
+        let id = list(&t)
+            .into_iter()
+            .find(|c| c.what.contains("idle_1"))
+            .unwrap()
+            .id;
+        assert!(take(&t, &id, None, 30, &finish, &tmp, &|| false).is_ok());
+        assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0);
     }
 }

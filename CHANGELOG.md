@@ -2,6 +2,10 @@
 
 Releases are published automatically when the version in `Cargo.toml` changes.
 
+## 0.4.2
+
+- **Music from inside a VPMU game set**: when a VPMU table's recording is silent (Evil Dead: Spooky Pinball's games play their sound in a program of their own), the music is taken from the music files in the game set's zip. Normal-play music comes first; stingers and endings are passed over. *Music…* lists all of them to choose from. A set marked as having no music before is tried again if it has such files.
+
 ## 0.4.1
 
 - **Dungeons & Dragons and Jurassic Park (Stern) on VPMU**: these tables' scripts don't show which switches hold the balls (one translates its switch numbers, the other sets them in a loop), so the game never started and the ROM was marked as having no music. The tool now knows both machines' ball switches by title, and tries a ROM again that was marked that way before.

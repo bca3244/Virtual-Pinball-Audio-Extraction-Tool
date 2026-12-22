@@ -590,6 +590,7 @@ fn source_table<'a>(
         has_rom: script.is_some_and(vpx::uses_pinmame),
         vpx_dirs: dirs,
         popper_dir: opts.popper_dir.as_deref(),
+        game_zip: e.rom_zip.as_deref().filter(|_| e.vpmu),
     }
 }
 
