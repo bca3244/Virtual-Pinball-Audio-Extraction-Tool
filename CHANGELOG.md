@@ -5,6 +5,8 @@ Releases are published automatically when the version in `Cargo.toml` changes.
 ## 0.4.2
 
 - **Music from inside a VPMU game set**: when a VPMU table's recording is silent (Evil Dead: Spooky Pinball's games play their sound in a program of their own), the music is taken from the music files in the game set's zip. Normal-play music comes first; stingers and endings are passed over. *Music…* lists all of them to choose from. A set marked as having no music before is tried again if it has such files.
+- **Unreadable music isn't a verdict**: when a silent ROM's table has music that can't be read (ffmpeg missing), the ROM is no longer remembered as having no music.
+- A silent VPMU table no longer falls back to a long sound that isn't named as music.
 
 ## 0.4.1
 

@@ -587,7 +587,7 @@ fn source_table<'a>(
         table,
         script,
         rom: e.rom.as_deref(),
-        has_rom: script.is_some_and(vpx::uses_pinmame),
+        has_rom: e.vpmu || script.is_some_and(vpx::uses_pinmame),
         vpx_dirs: dirs,
         popper_dir: opts.popper_dir.as_deref(),
         game_zip: e.rom_zip.as_deref().filter(|_| e.vpmu),
@@ -1468,7 +1468,17 @@ impl Runner<'_> {
         if matches!(outcome, Outcome::Nothing | Outcome::NotStarted) && !self.cancelled() {
             // A table re-recorded because its ROM changed keeps its old
             // recording rather than swap it for its own files' music.
-            rest.retain(|e| (e.replace && !self.opts.force) || !self.own_music(e, summary));
+            rest.retain(|e| {
+                if e.replace && !self.opts.force {
+                    return true;
+                }
+                let (got, unread) = self.own_music(e, summary);
+                // Music that couldn't be read (no ffmpeg?) is no verdict.
+                if unread && !got {
+                    flaky.set(true);
+                }
+                !got
+            });
             if rest.is_empty() {
                 let _ = std::fs::remove_dir_all(&tmp);
                 // Every table has its own music now: the ROM still gave
@@ -1499,7 +1509,7 @@ impl Runner<'_> {
         };
         if outcome == Outcome::Nothing && flaky.get() {
             log::info!(
-                "{}: no music, but a try failed: not remembered, tried again next run",
+                "{}: no music, but a try failed or a music file couldn't be read: not remembered, tried again next run",
                 job.rom
             );
         }
@@ -1565,10 +1575,11 @@ impl Runner<'_> {
     }
 
     /// Music from one table's own files, cached under the table and
-    /// installed for it alone. Whether it got some.
-    fn own_music(&self, e: &Entry, summary: &Mutex<Summary>) -> bool {
+    /// installed for it alone. Whether it got some, and whether a source
+    /// couldn't be read.
+    fn own_music(&self, e: &Entry, summary: &Mutex<Summary>) -> (bool, bool) {
         let Some(t) = e.table.as_deref().filter(|t| t.is_file()) else {
-            return false;
+            return (false, false);
         };
         let key = state::table_key(t);
         let tmp = work_dir().join(format!("vp-audio-extract-{key}-{}", std::process::id()));
@@ -1600,7 +1611,7 @@ impl Runner<'_> {
             }
         }
         let _ = std::fs::remove_dir_all(&tmp);
-        ok
+        (ok, look.unread)
     }
 
     /// Encodes and installs a recording, or remembers that there was none.

@@ -1437,14 +1437,13 @@ fn decode(
                 .filter(|e| AUDIO_EXT.iter().any(|a| e.eq_ignore_ascii_case(a)))
                 .context("not an audio file")?;
             let p = tmp.join(format!("zipped.{ext}"));
-            let mut out = std::fs::File::create(&p)?;
             // Counted while unpacking: the size the zip states may be wrong.
-            let copied = std::io::copy(&mut (&mut f).take(MAX_EMBEDDED + 1), &mut out)?;
-            drop(out);
-            let pcm = if copied > MAX_EMBEDDED {
-                Err(anyhow::anyhow!("it's too large"))
-            } else {
-                decode(table, &Src::File(p.clone()), ffmpeg, tmp, cancelled)
+            let copied = std::fs::File::create(&p)
+                .and_then(|mut out| std::io::copy(&mut (&mut f).take(MAX_EMBEDDED + 1), &mut out));
+            let pcm = match copied {
+                Err(e) => Err(e.into()),
+                Ok(n) if n > MAX_EMBEDDED => Err(anyhow::anyhow!("it's too large")),
+                Ok(_) => decode(table, &Src::File(p.clone()), ffmpeg, tmp, cancelled),
             };
             let _ = std::fs::remove_file(&p);
             pcm
