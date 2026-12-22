@@ -2,6 +2,11 @@
 
 Releases are published automatically when the version in `Cargo.toml` changes.
 
+## 0.4.3
+
+- **VPMU tables whose `cGameName` isn't the ROM**: the set is now read from what the script hands to VPMU's own controller, also through a constant. Godzilla (Stern 2021) Pro names only its backglass in `cGameName`, so the tool looked for a ROM that doesn't exist and reported no music.
+- **Hint for new SPIKE 2 machines**: when such a machine gives no music, the message now says that its first-run setup screens may still need to be finished in VPX. It is tried again once its saved NVRAM changes.
+
 ## 0.4.2
 
 - **Music from inside a VPMU game set**: when a VPMU table's recording is silent (Evil Dead: Spooky Pinball's games play their sound in a program of their own), the music is taken from the music files in the game set's zip. Normal-play music comes first; stingers and endings are passed over. *Music…* lists all of them to choose from. A set marked as having no music before is tried again if it has such files.

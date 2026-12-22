@@ -123,6 +123,82 @@ pub fn rom_name(script: &str) -> Option<String> {
     assigned_name(script, "cgamename").or_else(|| assigned_name(script, ".gamename"))
 }
 
+/// The set a VPMU table hands to VPMU's own controller, when it can be
+/// told: `Set VpmuReal = CreateObject("VPMU.Controller")` and then
+/// `VpmuReal.GameName = VpmuSet`, with `Const VpmuSet = "godzilla_117"`.
+/// Such a table's `cGameName` may be only its backglass's name (Godzilla
+/// Pro's is `godzilla_pro_bwmod`).
+pub fn vpmu_set(script: &str) -> Option<String> {
+    let mut objects: Vec<String> = Vec::new();
+    // The objects of the `With` blocks a line is in, innermost last.
+    let mut with: Vec<String> = Vec::new();
+    for raw in script.lines() {
+        for stmt in statements(code(raw)) {
+            // `If x Then Set c = ...`: the part that runs.
+            let lower = stmt.to_ascii_lowercase();
+            let stmt = match lower.find(" then ") {
+                Some(i) => stmt[i + 6..].trim(),
+                None => stmt,
+            };
+            if starts_ci(stmt, "with ") {
+                with.push(stmt[5..].trim().to_ascii_lowercase());
+                continue;
+            }
+            if stmt
+                .split_whitespace()
+                .map(str::to_ascii_lowercase)
+                .eq(["end", "with"])
+            {
+                with.pop();
+                continue;
+            }
+            let Some((left, right)) = stmt.split_once('=') else {
+                continue;
+            };
+            let (left, right) = (left.trim().to_ascii_lowercase(), right.trim());
+            if let Some(object) = left.strip_prefix("set ") {
+                let object = object.trim().to_string();
+                // Set to something else (a wrapper), it's VPMU's no more.
+                objects.retain(|o| *o != object);
+                if contains_ci(right, "\"vpmu.controller\"") {
+                    objects.push(object);
+                }
+                continue;
+            }
+            let Some(object) = left.strip_suffix(".gamename") else {
+                continue;
+            };
+            let object = match object.trim() {
+                "" => with.last().map_or("", String::as_str),
+                o => o,
+            };
+            if !objects.iter().any(|o| o == object) {
+                continue;
+            }
+            let name = if let Some(literal) = right.strip_prefix('"') {
+                set_name(literal)
+            } else if !right.is_empty()
+                && right.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                assigned_name(script, &right.to_ascii_lowercase())
+            } else {
+                None
+            };
+            if name.is_some() {
+                return name;
+            }
+        }
+    }
+    None
+}
+
+/// The set name at the start of `s`, just after its opening quote.
+fn set_name(s: &str) -> Option<String> {
+    let name = s.split('"').next()?.trim().to_ascii_lowercase();
+    let ok = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    ok.then_some(name)
+}
+
 fn assigned_name(script: &str, key: &str) -> Option<String> {
     for raw in script.lines() {
         let line = code(raw);
@@ -148,9 +224,7 @@ fn assigned_name(script: &str, key: &str) -> Option<String> {
         let Some(rest) = rest.trim_start().strip_prefix('"') else {
             continue;
         };
-        let name: String = rest.chars().take_while(|&c| c != '"').collect();
-        let name = name.trim().to_ascii_lowercase();
-        if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        if let Some(name) = set_name(rest) {
             return Some(name);
         }
     }
@@ -918,6 +992,28 @@ mod tests {
         assert_eq!(rom_name(b2s).as_deref(), Some("afmr_100"));
         let one = "Const B2ScGameName = \"afm_113b\" : Const cGameName = \"afmr_100\"\n";
         assert_eq!(rom_name(one).as_deref(), Some("afmr_100"));
+    }
+
+    #[test]
+    fn vpmu_set_from_its_controller() {
+        // Godzilla Pro: cGameName is only the backglass's name.
+        let gz = "Const cGameName = \"godzilla_pro_bwmod\"\r\nConst VpmuSet = \"godzilla_117\"\r\n\
+                  FlexDMD.GameName = cGameName\r\n\
+                  Public Property Let GameName(v) : R.GameName = v : End Property\r\nSet VpmuReal = CreateObject(\"VPMU.Controller\")\r\nVpmuReal.GameName = VpmuSet\r\n\
+                  Controller.GameName = cGameName\r\n";
+        assert_eq!(rom_name(gz).as_deref(), Some("godzilla_pro_bwmod"));
+        assert_eq!(vpmu_set(gz).as_deref(), Some("godzilla_117"));
+        // The usual one-liner, and a With block with a literal.
+        let one = "Const cGameName = \"dpool_116\"\nSet Controller = CreateObject(\"VPMU.Controller\") : Controller.GameName = cGameName\n";
+        assert_eq!(vpmu_set(one).as_deref(), Some("dpool_116"));
+        let with = "If x Then Set C = CreateObject(\"VPMU.Controller\")\nWith C\n .GameName = \"jaws_102h\" ' set\nEnd With\n";
+        assert_eq!(vpmu_set(with).as_deref(), Some("jaws_102h"));
+        // Another object's name isn't the set, nor is a commented line's,
+        // nor one that can't be worked out.
+        let other = "Set V = CreateObject(\"VPMU.Controller\")\nB2SController.GameName = \"bg\"\n'V.GameName = \"old_1\"\nV.GameName = Pick(1)\n";
+        assert_eq!(vpmu_set(other), None);
+        let f = "Function VPMUController() : Set VPMUController = CreateObject(\"VPMU.Controller\") : End Function\nController.GameName = cGameName\n";
+        assert_eq!(vpmu_set(f), None);
     }
 
     #[test]

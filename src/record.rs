@@ -147,6 +147,11 @@ pub fn rom_dirs(emu: &Emulator, table: Option<&Path>, opts: &Options) -> Vec<Pat
     dedupe(out)
 }
 
+/// Why a SPIKE 2 (or Pulp Fiction) machine has no recording. A new one sits
+/// in its setup screens, silent but for a beep at Start, until they've been
+/// gone through once in VPX; its NVRAM changes then, so it's tried again.
+const NO_MUSIC_VPMU: &str = "the ROM gave no music (if this machine is new, start the table in VPX, finish its setup screens, check that a game starts, and quit)";
+
 /// The file names a libpinmame DLL goes by.
 pub const PINMAME_NAMES: &[&str] = &[
     "pinmame64.dll",
@@ -250,7 +255,7 @@ pub fn plan(db: &Db, cache: &Cache, opts: &Options) -> Result<Vec<Entry>> {
                 .as_deref()
                 .filter(|t| t.is_file())
                 .and_then(|t| vpx::read_script(t).ok())
-                .and_then(|s| vpx::rom_name(&s));
+                .and_then(|s| script_rom(&s));
             if !rom.is_some_and(|r| opts.games.iter().any(|w| w.eq_ignore_ascii_case(&r))) {
                 continue;
             }
@@ -287,7 +292,7 @@ pub fn plan(db: &Db, cache: &Cache, opts: &Options) -> Result<Vec<Entry>> {
         // (also for tables that already have audio, so the list shows it).
         // A VPMU table's script is trusted first: its set was named by
         // vpmu-patcher, while Popper's may still be the old PinMAME set.
-        let script_rom = script.as_deref().and_then(vpx::rom_name);
+        let script_rom = script.as_deref().and_then(script_rom);
         entry.rom = if entry.vpmu {
             script_rom.or_else(|| game.rom.clone())
         } else {
@@ -592,6 +597,15 @@ fn source_table<'a>(
         popper_dir: opts.popper_dir.as_deref(),
         game_zip: e.rom_zip.as_deref().filter(|_| e.vpmu),
     }
+}
+
+/// The ROM a table's script runs: for a VPMU table the set it hands to
+/// VPMU's controller, else its `cGameName`.
+fn script_rom(script: &str) -> Option<String> {
+    Some(script)
+        .filter(|s| vpmu::is_vpmu_script(s))
+        .and_then(vpx::vpmu_set)
+        .or_else(|| vpx::rom_name(script))
 }
 
 /// A SPIKE 2 machine's ball switches as known by title, for a table whose
@@ -1502,7 +1516,9 @@ impl Runner<'_> {
             zip: job.zip.clone(),
             entries: rest,
         };
-        let reason = if outcome == Outcome::Nothing {
+        let reason = if outcome == Outcome::Nothing && builtin {
+            NO_MUSIC_VPMU
+        } else if outcome == Outcome::Nothing {
             "the ROM gave no music"
         } else {
             "PinMAME couldn't start the ROM"
