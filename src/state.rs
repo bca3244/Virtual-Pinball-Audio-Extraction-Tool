@@ -287,8 +287,40 @@ pub fn stamp_id(p: &Path) -> String {
     stamp(p).map_or_else(String::new, |(len, t)| format!("{len}:{t}"))
 }
 
+/// A ROM zip's [`stamp_id`] with a digest of what's in it (`size:mtime:digest`;
+/// no digest when it can't be read as a zip). From the zip's directory (each
+/// file's name, size and CRC), so a set of gigabytes isn't read through.
+pub fn zip_id(zip: &Path) -> String {
+    let stamp = stamp_id(zip);
+    match zip_contents(zip) {
+        Ok(h) if !stamp.is_empty() => format!("{stamp}:{h}"),
+        _ => stamp,
+    }
+}
+
+fn zip_contents(zip: &Path) -> Result<String> {
+    let mut a = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(zip)?))?;
+    let mut files = Vec::with_capacity(a.len());
+    for i in 0..a.len() {
+        let f = a.by_index_raw(i)?;
+        files.push(format!(
+            "{}:{}:{:08x}",
+            f.name()?.to_ascii_lowercase(),
+            f.size(),
+            f.crc32()
+        ));
+    }
+    files.sort();
+    Ok(Sha1::digest(files.join("\n").as_bytes())
+        .iter()
+        .take(10)
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
 /// Whether two source ids (`kind:size:mtime[:rest]`) name the same files.
-/// Times may differ by a FAT file system's 2 s, or by exactly an hour (FAT
+/// ROM zips whose contents are known ([`zip_id`]) are the same when those
+/// are, whatever their dates. Otherwise times may differ by a FAT file system's 2 s, or by exactly an hour (FAT
 /// keeps local time, so daylight saving moves it).
 pub fn same_source(a: &str, b: &str) -> bool {
     if a == b {
@@ -303,8 +335,14 @@ pub fn same_source(a: &str, b: &str) -> bool {
     };
     match (split(a), split(b)) {
         (Some((k1, s1, t1, r1)), Some((k2, s2, t2, r2))) => {
+            let rom = k1 == "rom" && k2 == "rom";
+            if rom && !r1.is_empty() && !r2.is_empty() {
+                return r1 == r2;
+            }
+            // An id from before 0.4.4 has no contents: size and time only.
+            let rest = rom || r1 == r2;
             let d = t1.abs_diff(t2);
-            k1 == k2 && s1 == s2 && r1 == r2 && (d <= 2 || d.abs_diff(3600) <= 2)
+            k1 == k2 && s1 == s2 && rest && (d <= 2 || d.abs_diff(3600) <= 2)
         }
         _ => false,
     }
@@ -516,6 +554,39 @@ mod tests {
         assert!(!same_source("rom:10:1000", "rom:11:1000"));
         assert!(!same_source("table:10:1000:ab", "table:10:1000:cd"));
         assert!(!same_source("rom:10:1000", "table:10:1000"));
+        // Contents known on both sides: they decide.
+        assert!(same_source("rom:10:1000:ab", "rom:12:9000:ab"));
+        assert!(!same_source("rom:10:1000:ab", "rom:10:1000:cd"));
+        // Known on one side only (remembered by an older version).
+        assert!(same_source("rom:10:1000", "rom:10:1000:ab"));
+        assert!(!same_source("rom:10:1000", "rom:10:9000:ab"));
+    }
+
+    #[test]
+    fn zip_ids_follow_the_contents() {
+        use super::{same_source, zip_id};
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let make = |name: &str, files: &[(&str, &[u8])]| {
+            let p = dir.path().join(name);
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&p).unwrap());
+            for (n, data) in files {
+                z.start_file(*n, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                z.write_all(data).unwrap();
+            }
+            z.finish().unwrap();
+            format!("rom:{}", zip_id(&p))
+        };
+        let a = make("a.zip", &[("cpu.rom", b"one"), ("dsp.rom", b"two")]);
+        let same = make("b.zip", &[("DSP.rom", b"two"), ("cpu.rom", b"one")]);
+        let other = make("c.zip", &[("cpu.rom", b"one"), ("dsp.rom", b"new")]);
+        assert_eq!(a.split(':').count(), 4);
+        assert!(same_source(&a, &same));
+        assert!(!same_source(&a, &other));
+        let bad = dir.path().join("bad.zip");
+        std::fs::write(&bad, b"zip").unwrap();
+        assert_eq!(zip_id(&bad).split(':').count(), 2);
     }
 
     #[test]

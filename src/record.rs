@@ -415,14 +415,14 @@ fn older_than(a: &Path, b: &Path) -> bool {
 
 /// What a table's music came from, as it is now: its ROM zip, or (for music
 /// from its own files) the table and the music sources found with it. Sizes
-/// and times only, no paths (see [`state::same_source`]).
+/// and times (and what a ROM zip holds), no paths (see [`state::same_source`]).
 pub fn source_id(e: &Entry, opts: &Options) -> String {
     use sha1::{Digest, Sha1};
     if let Some(id) = &e.pin {
         return format!("pick:{id}");
     }
     if let Some(zip) = &e.rom_zip {
-        return format!("rom:{}", state::stamp_id(zip));
+        return format!("rom:{}", state::zip_id(zip));
     }
     let Some(t) = e.table.as_deref().filter(|t| t.is_file()) else {
         return String::new();
@@ -469,10 +469,14 @@ fn settle_existing(e: &mut Entry, cache: &Cache, opts: &Options) {
             // Music chosen by hand stays until it's chosen again (or the
             // choice is forgotten, which records what it came from).
             let picked = was.source.starts_with("pick:") && e.pin.is_none();
-            !picked
-                && !now.is_empty()
-                && !state::same_source(&was.source, &now)
-                && state::stamp(&found).is_some_and(|s| s == was.file)
+            let ours = state::stamp(&found).is_some_and(|s| s == was.file);
+            let same = state::same_source(&was.source, &now);
+            if same && ours && was.source.starts_with("rom:") && was.source != now {
+                // Remembered by an older version (no contents), or the zip
+                // has a new date: kept up to date for the next comparison.
+                cache.set_installed(&media, &e.game.name, &now, &was.what, &found);
+            }
+            !picked && !now.is_empty() && !same && ours
         }
         None => {
             let of_rom = e.rom.iter().any(|r| cache.is_clip_of(r, &found));
@@ -511,6 +515,12 @@ pub fn installed_info(cache: &Cache, e: &Entry) -> Option<state::Installed> {
     }?;
     let was = cache.installed(media, &e.game.name)?;
     (state::stamp(file) == Some(was.file)).then_some(was)
+}
+
+/// Whether the audio a table has now was made by this tool from the table's
+/// own files (altsound, a PuP pack...), not recorded from its ROM.
+fn had_own_music(cache: &Cache, e: &Entry) -> bool {
+    installed_info(cache, e).is_some_and(|was| !was.what.is_empty() && was.what != ROM_RECORDING)
 }
 
 /// Forgets the music chosen for a table: from the next recording on it's
@@ -1481,9 +1491,11 @@ impl Runner<'_> {
         let mut rest = job.entries.clone();
         if matches!(outcome, Outcome::Nothing | Outcome::NotStarted) && !self.cancelled() {
             // A table re-recorded because its ROM changed keeps its old
-            // recording rather than swap it for its own files' music.
+            // recording rather than swap it for its own files' music. Audio
+            // that came from those files (Hook: altsound over a set without
+            // sound ROMs) is no recording to keep: it's made again.
             rest.retain(|e| {
-                if e.replace && !self.opts.force {
+                if e.replace && !self.opts.force && !had_own_music(self.cache, e) {
                     return true;
                 }
                 let (got, unread) = self.own_music(e, summary);
@@ -2078,7 +2090,7 @@ mod tests {
         std::fs::create_dir_all(media.join("Audio")).unwrap();
         std::fs::write(media.join("Audio").join("Has Audio.mp3"), b"x").unwrap();
         std::fs::write(roms.join("afm_113b.zip"), b"zip").unwrap();
-        std::fs::write(roms.join("tz_94h.zip"), b"zip").unwrap();
+        std::fs::write(roms.join("no_such_rom.zip"), b"zip").unwrap();
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(&format!(
             "CREATE TABLE Emulators (EMUID INTEGER, EmuName TEXT, DirMedia TEXT, DirGames TEXT, DirRoms TEXT, EmuLaunchDir TEXT, GamesExt TEXT);
@@ -2089,7 +2101,7 @@ mod tests {
              INSERT INTO Games VALUES (3, 1, 'AFM Mod', NULL, 'c', 'afm_113b', 1);
              INSERT INTO Games VALUES (4, 1, 'Original', NULL, 'd.vpx', NULL, 1);
              INSERT INTO Games VALUES (5, 1, 'No Zip', NULL, 'e.vpx', 'nope', 1);
-             INSERT INTO Games VALUES (6, 1, 'Twilight', NULL, 'f.vpx', 'tz_94h', 1);",
+             INSERT INTO Games VALUES (6, 1, 'Twilight', NULL, 'f.vpx', 'no_such_rom', 1);",
             m = media.display(),
             t = tables.display()
         ))
@@ -2098,9 +2110,9 @@ mod tests {
         let cache = Cache::open(Some(&dir.path().join("cache"))).unwrap();
         cache
             .set_verdict(
-                "tz_94h",
+                "no_such_rom",
                 30,
-                &state::fingerprint(&roms.join("tz_94h.zip"), None),
+                &state::fingerprint(&roms.join("no_such_rom.zip"), None),
                 "the ROM gave no music",
             )
             .unwrap();
@@ -2178,6 +2190,14 @@ mod tests {
             .unwrap()
             .existing
             .is_some());
+        // (from its own files again only if that's where it came from)
+        let afm = p.iter().find(|e| e.game.name == "AFM").unwrap();
+        let audio = media.join("Audio").join("AFM.mp3");
+        let was = cache.installed(&media, "AFM").unwrap();
+        cache.set_installed(&media, "AFM", &was.source, ROM_RECORDING, &audio);
+        assert!(!had_own_music(&cache, afm));
+        cache.set_installed(&media, "AFM", &was.source, "altsound music a.ogg", &audio);
+        assert!(had_own_music(&cache, afm));
         // (not audio this tool didn't make)
         assert!(matches!(
             status(&p, "Has Audio"),

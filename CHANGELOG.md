@@ -2,6 +2,11 @@
 
 Releases are published automatically when the version in `Cargo.toml` changes.
 
+## 0.4.4
+
+- **Altsound tables with a changed ROM**: a table whose audio came from its own files (altsound, a PuP pack) because its ROM is silent gets it from there again when its ROM zip changed. Hook (Data East 1992), whose set had no sound ROMs, reported no music instead.
+- **A new date isn't a new ROM**: a ROM zip now counts as changed only when the files in it changed, not when it was copied or packed again. Audio made by an older version is compared by size and date one last time.
+
 ## 0.4.3
 
 - **VPMU tables whose `cGameName` isn't the ROM**: the set is now read from what the script hands to VPMU's own controller, also through a constant. Godzilla (Stern 2021) Pro names only its backglass in `cGameName`, so the tool looked for a ROM that doesn't exist and reported no music.
